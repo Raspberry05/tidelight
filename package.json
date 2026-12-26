@@ -1,0 +1,27 @@
+{
+  "name": "tidelight",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TIDELIGHT — a cozy underwater town-builder and snappy dungeon crawler.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test:e2e": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "screenshots": "node scripts/capture.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fontsource/fredoka": "^6.0.0",
+    "@fontsource/nunito": "^6.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

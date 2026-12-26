@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#061826" />
+    <meta name="description" content="TIDELIGHT — a cozy underwater town-builder and snappy dungeon crawler. Grow a haven at the bottom of the sea and climb toward the light." />
+    <title>TIDELIGHT — A Deep-Sea Haven Adventure</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230b2b3c'/%3E%3Ccircle cx='32' cy='30' r='17' fill='%23ffe09a'/%3E%3Cpath d='M14 44c8-8 28-8 36 0' fill='none' stroke='%236ff2e6' stroke-width='5' stroke-linecap='round'/%3E%3Ccircle cx='26' cy='28' r='2.4' fill='%230b2230'/%3E%3Ccircle cx='38' cy='28' r='2.4' fill='%230b2230'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="viewport">
+      <div id="stage">
+        <canvas id="game" width="1600" height="900" aria-label="Tidelight game view"></canvas>
+        <div id="ui">
+          <div id="title-screen" class="screen">
+            <div class="title-content">
+              <div class="title-kicker"><span class="kicker-line"></span>A COZY DEEP-SEA HAVEN &amp; DUNGEON CRAWLER</div>
+              <h1 class="logo" aria-label="Tidelight"><span class="logo-tide">TIDE</span><span class="logo-light">LIGHT</span></h1>
+              <p class="title-tagline">Grow a haven at the bottom of the sea.<br />Climb toward the light.</p>
+              <div class="title-actions">
+                <button id="btn-continue" class="btn btn-primary btn-big"><span id="btn-continue-label">Begin Journey</span></button>
+                <button id="btn-new" class="btn btn-ghost hidden">New Journey</button>
+                <button id="btn-how" class="btn btn-ghost">How to Play</button>
+              </div>
+              <div class="title-save-meta" id="title-save-meta"></div>
+            </div>
+            <div class="title-footer">
+              <span>Move <kbd>WASD</kbd> · Aim <kbd>Mouse</kbd> · Interact <kbd>F</kbd></span>
+              <span>v0.1 — A hand-crafted prototype</span>
+            </div>
+          </div>
+
+          <div id="hud" class="hidden">
+            <div id="quest-card" class="glass-card">
+              <div class="quest-eyebrow"><span id="quest-kicker">JOURNAL</span><span id="quest-tag"></span></div>
+              <div class="quest-title" id="quest-title"></div>
+              <div class="quest-sub" id="quest-sub"></div>
+            </div>
+
+            <div id="top-right">
+              <div id="top-buttons">
+                <button id="btn-help" class="round-btn" title="How to play (H)" aria-label="How to play"></button>
+                <button id="btn-sound" class="round-btn" title="Toggle sound" aria-label="Toggle sound"></button>
+                <button id="btn-pause" class="round-btn" title="Pause (Esc)" aria-label="Pause"></button>
+              </div>
+              <div id="resources"></div>
+            </div>
+
+            <div id="room-tag" class="hidden">
+              <div id="room-tag-name"></div>
+              <div id="room-tag-sub"></div>
+            </div>
+
+            <div id="boss-hud" class="hidden">
+              <div class="boss-heading">
+                <span class="boss-eyebrow" id="boss-eyebrow">GUARDIAN OF THE DEPTHS</span>
+                <span class="boss-phase" id="boss-phase"></span>
+              </div>
+              <div class="boss-name" id="boss-name"></div>
+              <div class="boss-bar"><div class="boss-bar-chip" id="boss-chip"></div></div>
+            </div>
+
+            <div id="player-plate" class="glass-card">
+              <div class="portrait"><canvas id="portrait-canvas" width="108" height="108"></canvas></div>
+              <div class="hp-col">
+                <div class="hp-label"><span class="player-name">LUMI <em>· TIDEKEEPER</em></span><span id="hp-text">100 / 100</span></div>
+                <div class="hp-bar"><div class="hp-chip" id="hp-fill"></div></div>
+              </div>
+              <div id="snack-chip" class="chip" title="Eat a Sunberry to restore health (Q)">
+                <span class="ic" data-icon="berry"></span><span id="snack-count">0</span><kbd>Q</kbd>
+              </div>
+            </div>
+
+            <div id="ability-bar">
+              <div class="ability" id="ab-weapon">
+                <div class="ab-icon" id="ab-weapon-icon"></div>
+                <div class="ab-text">
+                  <div class="ab-name" id="ab-weapon-name">Tideblade</div>
+                  <div class="ab-key"><kbd>LMB</kbd> <span>Attack</span></div>
+                </div>
+              </div>
+              <div class="ability" id="ab-power">
+                <div class="ab-icon" id="ab-power-icon"></div>
+                <div class="ab-cd" id="ab-power-cd"></div>
+                <div class="ab-text">
+                  <div class="ab-name" id="ab-power-name">Bubble Burst</div>
+                  <div class="ab-key"><kbd>RMB</kbd> <span id="ab-power-sub">Power</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="dock"></div>
+            <div id="dash-chip" class="chip" title="Dash (Space / Shift)"><span class="ic" data-icon="dash"></span><span>Dash</span><kbd>Space</kbd></div>
+          </div>
+
+          <div id="ending-screen" class="screen hidden">
+            <div class="ending-content">
+              <div class="ending-kicker">THE SURFACE</div>
+              <h2 class="ending-title">You reached the light.</h2>
+              <p class="ending-copy" id="ending-copy"></p>
+              <div class="ending-stats" id="ending-stats"></div>
+              <div class="ending-actions">
+                <button id="btn-ending-return" class="btn btn-primary btn-big">Return to Your Haven</button>
+                <button id="btn-ending-credits" class="btn btn-ghost">Credits</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="banner"></div>
+          <div id="toasts"></div>
+          <div id="interact-prompt" class="hidden"></div>
+          <div id="modal-root"></div>
+          <div id="fade"></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
