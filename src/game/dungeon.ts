@@ -24,6 +24,7 @@ import type {
   RoomDef,
   RoomId,
   Side,
+  Species,
   WeaponDef,
   WeaponId,
 } from './types';
@@ -35,6 +36,8 @@ import {
   getMaxHp,
   getPowerCooldownMult,
 } from './state';
+import { rumblePad, type ControlFrame } from './controls';
+import { renderTune } from './settings';
 import { FxSystem } from './fx';
 import {
   CREAM,
@@ -186,6 +189,15 @@ interface PlayerState {
   knockVx: number;
   knockVy: number;
   dead: boolean;
+  slot: number;
+  name: string;
+  color: string;
+  species: Species;
+  down: boolean;
+  downT: number;
+  aimX: number;
+  aimY: number;
+  padIndex: number | null;
 }
 
 interface AttackState {
@@ -321,6 +333,7 @@ interface Hazard {
   tickT: number;
   tickEvery: number;
   hit: boolean;
+  hitSlots?: number;
   poolDur?: number;
   poolDmg?: number;
   poolR?: number;
@@ -453,6 +466,7 @@ export class DungeonScene {
   public enemies: Enemy[] = [];
   public boss: BossState | null = null;
   public player: PlayerState;
+  public coop: PlayerState[] = [];
   public allies: Ally[] = [];
   public projectiles: Projectile[] = [];
   public hazards: Hazard[] = [];
@@ -475,6 +489,7 @@ export class DungeonScene {
   private lastPromptKey = '';
   private bossIntroSfx = false;
   private randomSeed = 1;
+  private wiping = false;
 
   constructor(game: Game, depthId: number) {
     this.game = game;
@@ -508,6 +523,15 @@ export class DungeonScene {
       knockVx: 0,
       knockVy: 0,
       dead: false,
+      slot: 0,
+      name: 'Lumi',
+      color: '#ffd27a',
+      species: 'otter',
+      down: false,
+      downT: 0,
+      aimX: 900,
+      aimY: 540,
+      padIndex: null,
     };
     this.setupAllies();
     this.enterRoom('entry', null, true);
@@ -678,6 +702,7 @@ export class DungeonScene {
     p.knockVy = 0;
     p.hurtIframes = Math.max(p.hurtIframes, 0.6);
     p.facing = 1;
+    this.placeCoopNear(p.x, p.y);
 
     // Allies: place near player; revive those who were resting.
     this.allies.forEach((a, i) => {
@@ -977,9 +1002,39 @@ export class DungeonScene {
     this.shake = Math.min(16, Math.max(this.shake, px));
   }
 
+  private bodies(): PlayerState[] {
+    return [this.player, ...this.coop];
+  }
+
+  private living(): PlayerState[] {
+    return this.bodies().filter((b) => !b.dead && !b.down && b.hp > 0);
+  }
+
+  private nearestLiving(x: number, y: number): PlayerState {
+    let best = this.player;
+    let bestD = Infinity;
+    for (const b of this.living()) {
+      const d = dist(x, y, b.x, b.y);
+      if (d < bestD) {
+        best = b;
+        bestD = d;
+      }
+    }
+    return this.living().length ? best : this.player;
+  }
+
+  private hurtCircle(x: number, y: number, r: number, dmg: number, knock = 180): void {
+    for (const b of this.living()) {
+      if (dist(b.x, b.y, x, y) <= r) this.damageBody(b, dmg, x, y, { knock });
+    }
+  }
+
   private healPlayer(amount: number, show = true): void {
-    const p = this.player;
-    if (p.dead) return;
+    this.healBody(this.player, amount, show);
+  }
+
+  private healBody(p: PlayerState, amount: number, show = true): void {
+    if (p.dead || p.down) return;
     const heal = Math.min(amount, p.maxHp - p.hp);
     if (heal <= 0) return;
     p.hp += heal;
@@ -990,8 +1045,11 @@ export class DungeonScene {
   }
 
   private damagePlayer(amount: number, srcX: number, srcY: number, opts: { knock?: number; ignoreIframes?: boolean } = {}): boolean {
-    const p = this.player;
-    if (p.dead) return false;
+    return this.damageBody(this.player, amount, srcX, srcY, opts);
+  }
+
+  private damageBody(p: PlayerState, amount: number, srcX: number, srcY: number, opts: { knock?: number; ignoreIframes?: boolean } = {}): boolean {
+    if (p.dead || p.down) return false;
     if (!opts.ignoreIframes && (p.dashInvT > 0 || p.hurtIframes > 0)) return false;
     const dmg = Math.max(1, Math.round(amount));
     p.hp = Math.max(0, p.hp - dmg);
@@ -1006,15 +1064,28 @@ export class DungeonScene {
     this.fx.burst(p.x, p.y - 10, { count: 8, colors: ['#ff8f84', '#ffd0c8', '#fff3c4'], kind: 'spark', speed: [120, 260], size: [2, 4], life: [0.25, 0.45], gravity: 180 });
     this.fx.text(p.x, p.y - 66, `-${dmg}`, '#ffb0a6', 24);
     this.game.audio.sfx('hurt', { volume: 0.8, pitch: rand(0.94, 1.04) });
+    if (renderTune.rumble) rumblePad(p.padIndex ?? (p.slot === 0 ? this.game.controls.lumiPad : null), 100, 0.4, 0.65);
     if (p.hp <= 0) {
-      p.dead = true;
       p.attack = null;
-      this.onPlayerDeath();
+      const alone = !this.bodies().some((b) => b !== p && !b.dead && !b.down && b.hp > 0);
+      if (alone) {
+        p.dead = true;
+        this.player.dead = true;
+        this.onPlayerDeath();
+      } else {
+        p.down = true;
+        p.downT = 4.2;
+        p.hp = 0;
+        this.fx.text(p.x, p.y - 78, 'Catching a current…', p.color, 18);
+        this.game.audio.sfx('deny', { volume: 0.4, pitch: 0.8 });
+      }
     }
     return true;
   }
 
   private onPlayerDeath(): void {
+    if (this.wiping) return;
+    this.wiping = true;
     const p = this.player;
     this.addShake(14);
     this.fx.ring(p.x, p.y, '#ff9bb3', 20, 140, 0.6, 6);
@@ -1160,9 +1231,9 @@ export class DungeonScene {
     return WEAPONS[this.game.state.equippedWeapon] ?? WEAPONS.tideblade;
   }
 
-  private castPower(): void {
+  private castPower(hero: PlayerState = this.player, aim = this.aimPoint()): void {
     const st = this.game.state;
-    const p = this.player;
+    const p = hero;
     if (p.dead || p.powerCd > 0) return;
     const def = POWERS[st.equippedPower];
     if (!def) return;
@@ -1171,7 +1242,6 @@ export class DungeonScene {
     p.powerCdMax = cd;
     p.castFlash = 0.28;
     const dmgMult = getDamageMult(st);
-    const aim = this.aimPoint();
     const dir = angleTo(p.x, p.y - 4, aim.x, aim.y);
     const ox = p.x + Math.cos(dir) * 16;
     const oy = p.y - 4 + Math.sin(dir) * 16;
@@ -1219,7 +1289,7 @@ export class DungeonScene {
         break;
       }
       case 'solarFlare': {
-        this.solarNova(p.x, p.y - 4, 240, 46 * dmgMult, true);
+        this.solarNova(p.x, p.y - 4, 240, 46 * dmgMult, p);
         break;
       }
     }
@@ -1227,7 +1297,7 @@ export class DungeonScene {
     void ox;
   }
 
-  private solarNova(x: number, y: number, radius: number, dmg: number, heal: boolean): void {
+  private solarNova(x: number, y: number, radius: number, dmg: number, heal: PlayerState | false): void {
     this.fx.ring(x, y, '#ffe08a', 26, radius + 30, 0.55, 10);
     this.fx.ring(x, y, '#fffbe8', 14, radius, 0.4, 5);
     this.fx.stars(x, y, 18, ['#ffe08a', '#fff7d6', '#ffb4c4'], 300);
@@ -1256,11 +1326,11 @@ export class DungeonScene {
     if (b && !b.invuln && b.state !== 'dying' && dist(b.x, b.y, x, y) <= radius + b.r) {
       this.damageBoss(dmg, { strong: true });
     }
-    if (heal) this.healPlayer(8);
+    if (heal) this.healBody(heal, 8);
   }
 
-  private triggerWeaponSpecial(a: AttackState, w: WeaponDef): void {
-    const p = this.player;
+  private triggerWeaponSpecial(a: AttackState, w: WeaponDef, hero: PlayerState = this.player): void {
+    const p = hero;
     const dmgMult = getDamageMult(this.game.state);
     const ox = p.x;
     const oy = p.y - 4;
@@ -1306,8 +1376,8 @@ export class DungeonScene {
     }
   }
 
-  private resolveMeleeHits(a: AttackState, w: WeaponDef): void {
-    const p = this.player;
+  private resolveMeleeHits(a: AttackState, w: WeaponDef, hero: PlayerState = this.player): void {
+    const p = hero;
     const ox = p.x;
     const oy = p.y - 4;
     const halfArc = deg(w.arc) / 2;
@@ -1326,7 +1396,7 @@ export class DungeonScene {
         stun: w.special === 'root' && third ? 0.95 : 0,
         strong: third || w.special === 'quake',
       });
-      if (w.hitHeal > 0) this.healPlayer(w.hitHeal, false);
+      if (w.hitHeal > 0) this.healBody(p, w.hitHeal, false);
       if (w.special === 'root' && third) {
         this.fx.ring(e.x, e.y, '#8be08a', e.r, e.r + 36, 0.35, 4);
         this.fx.leaves(e.x, e.y + 10, 5);
@@ -1340,7 +1410,7 @@ export class DungeonScene {
       if (pointInCone(b.x, b.y, ox, oy, a.dir, w.range, halfArc, b.r)) {
         a.hitSet.add('boss');
         this.damageBoss(w.dmg[a.n - 1] * dmgMult, { dir: a.dir, strong: third || w.special === 'quake' });
-        if (w.hitHeal > 0) this.healPlayer(w.hitHeal, false);
+        if (w.hitHeal > 0) this.healBody(p, w.hitHeal, false);
         if (w.special === 'root' && third) this.fx.leaves(b.x, b.y + 20, 6);
       }
     }
@@ -1358,17 +1428,16 @@ export class DungeonScene {
     // Third-hit specials trigger once at the start of the active window
     if (third && !a.specialDone && a.t >= a.swingTime * 0.3) {
       a.specialDone = true;
-      this.triggerWeaponSpecial(a, w);
+      this.triggerWeaponSpecial(a, w, p);
     }
   }
 
-  private startPlayerAttack(): void {
-    const p = this.player;
+  private startPlayerAttack(hero: PlayerState = this.player, aim = this.aimPoint()): void {
+    const p = hero;
     const w = this.weaponDef();
     const n = (p.comboExpire > 0 && p.combo > 0 && p.combo < 3 ? p.combo + 1 : 1) as 1 | 2 | 3;
     p.combo = n;
     p.comboExpire = 0;
-    const aim = this.aimPoint();
     const dir = angleTo(p.x, p.y - 4, aim.x, aim.y);
     p.attack = { t: 0, n, dir, hitSet: new Set(), specialDone: false, swingTime: w.swingTime, recover: w.recover };
     p.attackBuffer = 0;
@@ -1377,10 +1446,9 @@ export class DungeonScene {
     this.game.audio.sfx(kind, { volume: n === 3 ? 0.68 : 0.5, pitch: rand(0.96, 1.06) });
   }
 
-  private tryPlayerDash(mv: { x: number; y: number }): void {
-    const p = this.player;
+  private tryPlayerDash(mv: { x: number; y: number }, hero: PlayerState = this.player, aim = this.aimPoint()): void {
+    const p = hero;
     if (p.dashCd > 0 || p.dead) return;
-    const aim = this.aimPoint();
     let dx = mv.x;
     let dy = mv.y;
     if (dx === 0 && dy === 0) {
@@ -1402,8 +1470,8 @@ export class DungeonScene {
     this.game.audio.sfx('dash', { volume: 0.55, pitch: rand(0.96, 1.08) });
   }
 
-  private trySnack(): void {
-    const p = this.player;
+  private trySnack(hero: PlayerState = this.player): void {
+    const p = hero;
     const st = this.game.state;
     if (p.dead || p.snackCd > 0) return;
     if (p.hp >= p.maxHp) {
@@ -1427,7 +1495,15 @@ export class DungeonScene {
   }
 
   private aimPoint(): { x: number; y: number } {
+    const f = this.game.controls.frame(0);
+    if (f.aimActive) return { x: this.player.x + f.aimX * 320, y: this.player.y + f.aimY * 240 };
     return { x: this.game.input.mouse.x, y: this.game.input.mouse.y };
+  }
+
+  private aimFor(p: PlayerState, frame: ControlFrame): { x: number; y: number } {
+    if (frame.aimActive) return { x: p.x + frame.aimX * 320, y: p.y + frame.aimY * 240 };
+    if (frame.moveX || frame.moveY) return { x: p.x + frame.moveX * 260, y: p.y + frame.moveY * 200 };
+    return { x: p.aimX || p.x + p.facing * 80, y: p.aimY || p.y };
   }
 
   private clampPlayer(p: PlayerState): void {
@@ -1437,9 +1513,9 @@ export class DungeonScene {
 
   private updatePlayer(dt: number): void {
     const p = this.player;
-    const input = this.game.input;
+    const frame = this.game.controls.frame(0);
     const st = this.game.state;
-    if (p.dead) return;
+    if (p.dead || p.down) return;
     p.dashCd = Math.max(0, p.dashCd - dt);
     p.dashInvT = Math.max(0, p.dashInvT - dt);
     p.hurtIframes = Math.max(0, p.hurtIframes - dt);
@@ -1450,17 +1526,19 @@ export class DungeonScene {
     p.blinkAt -= dt;
     if (p.blinkAt < -0.12) p.blinkAt = rand(2.2, 4.2);
 
-    const mv = input.moveVector();
+    const aim = this.aimPoint();
+    p.aimX = aim.x;
+    p.aimY = aim.y;
+    const mv = { x: frame.moveX, y: frame.moveY };
     const moving = mv.x !== 0 || mv.y !== 0;
 
     // Dash
-    if (input.wasPressed('Space') || input.wasPressed('ShiftLeft') || input.wasPressed('ShiftRight')) {
+    if (frame.dashPressed) {
       this.tryPlayerDash(mv);
     }
 
-    // Power input (RMB / K)
-    if (input.mouseRPressed || input.wasPressed('KeyK')) {
-      input.mouseRPressed = false;
+    // Power input (RMB / bound key / controller)
+    if (frame.powerPressed) {
       if (p.powerCd <= 0 && p.dashT <= 0) this.castPower();
     }
 
@@ -1491,11 +1569,10 @@ export class DungeonScene {
     p.moving = moving || p.dashT > 0;
 
     // Attack inputs
-    if (input.mousePressed || input.wasPressed('KeyJ')) {
+    if (frame.attackPressed) {
       p.attackBuffer = PLAYER_BASE_STATS.attackBuffer;
-      input.mousePressed = false;
     }
-    if (input.mouse.down || input.isDown('KeyJ')) {
+    if (frame.attackHeld) {
       if (!p.attack || p.attack.t >= p.attack.swingTime) p.attackBuffer = Math.max(p.attackBuffer, 0.12);
     }
     if (p.attackBuffer > 0) {
@@ -1510,7 +1587,7 @@ export class DungeonScene {
       const w = this.weaponDef();
       // Active hit window
       if (a.t <= a.swingTime * 0.78 + 0.02) {
-        this.resolveMeleeHits(a, w);
+        this.resolveMeleeHits(a, w, p);
       }
       if (a.t >= a.swingTime + a.recover) {
         p.attack = null;
@@ -1526,10 +1603,10 @@ export class DungeonScene {
     }
 
     // Snack
-    if (input.wasPressed('KeyQ')) this.trySnack();
+    if (frame.snackPressed) this.trySnack();
 
     // Interact (lift / portal)
-    if (input.wasPressed('KeyF') || input.wasPressed('KeyE')) {
+    if (frame.interactPressed) {
       if (this.roomId === 'entry' && dist(p.x, p.y, LIFT_PAD.x, LIFT_PAD.y) < 96) {
         this.game.audio.sfx('click');
         this.game.fadeTransition(() => this.game.leaveDungeonToTown('return'), 220);
@@ -1547,20 +1624,29 @@ export class DungeonScene {
     void st;
   }
 
+  private inDoor(p: PlayerState, side?: Side): boolean {
+    const sides = side ? [side] : SIDES;
+    for (const s of sides) {
+      const c = DOOR_CENTERS[s];
+      if (s === 'east' && p.x >= F.x + F.w - 44 && Math.abs(p.y - c.y) < 58) return true;
+      if (s === 'west' && p.x <= F.x + 44 && Math.abs(p.y - c.y) < 58) return true;
+      if (s === 'north' && p.y <= F.y + 44 && Math.abs(p.x - c.x) < 58) return true;
+      if (s === 'south' && p.y >= F.y + F.h - 44 && Math.abs(p.x - c.x) < 58) return true;
+    }
+    return false;
+  }
+
   private checkDoorExit(): void {
-    const p = this.player;
+    const bodies = this.living();
+    const p = bodies.find((b) => this.inDoor(b)) ?? this.player;
+    if (!this.inDoor(p)) return;
     const conns = this.floor.connections[this.roomId];
     if (!conns || !this.floor.cleared[this.roomId]) return;
     for (const side of SIDES) {
       const neighbor = conns[side];
       if (!neighbor) continue;
-      const c = DOOR_CENTERS[side];
-      let inside = false;
-      if (side === 'east') inside = p.x >= F.x + F.w - 44 && Math.abs(p.y - c.y) < 58;
-      else if (side === 'west') inside = p.x <= F.x + 44 && Math.abs(p.y - c.y) < 58;
-      else if (side === 'north') inside = p.y <= F.y + 44 && Math.abs(p.x - c.x) < 58;
-      else inside = p.y >= F.y + F.h - 44 && Math.abs(p.x - c.x) < 58;
-      if (inside) {
+      if (!this.inDoor(p, side)) continue;
+      {
         const next = neighbor;
         const entry = OP[side];
         this.game.audio.sfx('door', { volume: 0.45 });
@@ -1591,7 +1677,8 @@ export class DungeonScene {
   private beginEnemyWindup(e: Enemy): void {
     e.state = 'windup';
     e.charge = 0;
-    e.lockAngle = angleTo(e.x, e.y, this.player.x, this.player.y);
+    const tgt = this.nearestLiving(e.x, e.y);
+    e.lockAngle = angleTo(e.x, e.y, tgt.x, tgt.y);
     e.angle = e.lockAngle;
     let dur = 0.6;
     switch (e.kind) {
@@ -1700,7 +1787,7 @@ export class DungeonScene {
   }
 
   private updateEnemy(e: Enemy, dt: number): void {
-    const p = this.player;
+    const p = this.nearestLiving(e.x, e.y);
     e.flash = Math.max(0, e.flash - dt);
     // Knockback impulse
     if (Math.abs(e.kx) + Math.abs(e.ky) > 3) {
@@ -1773,9 +1860,15 @@ export class DungeonScene {
       e.y = by;
       if (e.kind === 'urchin') e.roll += dt * 16;
       if (e.kind === 'eel') e.angle = e.lockAngle;
-      if (!e.lungeHit && dist(e.x, e.y, p.x, p.y) < e.r + 18) {
-        e.lungeHit = true;
-        this.damagePlayer(e.dmg, e.x - e.lungeDx * 24, e.y - e.lungeDy * 24);
+      if (!e.lungeHit) {
+        let any = false;
+        for (const b of this.living()) {
+          if (dist(e.x, e.y, b.x, b.y) < e.r + 18) {
+            any = true;
+            this.damageBody(b, e.dmg, e.x - e.lungeDx * 24, e.y - e.lungeDy * 24);
+          }
+        }
+        if (any) e.lungeHit = true;
       }
       if (hitWall) {
         if (e.kind === 'urchin') {
@@ -1846,11 +1939,12 @@ export class DungeonScene {
 
   private get bossPlayerDir(): number {
     const b = this.boss!;
-    return angleTo(b.x, b.y, this.player.x, this.player.y);
+    const p = this.nearestLiving(b.x, b.y);
+    return angleTo(b.x, b.y, p.x, p.y);
   }
 
   private beginBossPattern(b: BossState): void {
-    const p = this.player;
+    const p = this.nearestLiving(b.x, b.y);
     const pattern = this.pickBossPattern(b);
     b.pattern = pattern;
     b.payload = {};
@@ -1979,9 +2073,15 @@ export class DungeonScene {
       else b.t = Math.min(b.t, 0.05);
       this.addShake(4);
     }
-    if (!pl.dashHit && dist(b.x, b.y, this.player.x, this.player.y) < b.r + 18) {
-      pl.dashHit = true;
-      this.damagePlayer(dmg, b.x - dx * 30, b.y - dy * 30);
+    if (!pl.dashHit) {
+      let any = false;
+      for (const hero of this.living()) {
+        if (dist(b.x, b.y, hero.x, hero.y) < b.r + 18) {
+          any = true;
+          this.damageBody(hero, dmg, b.x - dx * 30, b.y - dy * 30);
+        }
+      }
+      if (any) pl.dashHit = true;
     }
   }
 
@@ -1990,9 +2090,11 @@ export class DungeonScene {
     const range = 172;
     const arc = deg(166);
     this.bossSlashes.push({ x: b.x, y: b.y, dir: b.lockAngle, range: 166, arc: 160, age: 0, life: 0.36, color });
-    const a = angleTo(b.x, b.y, p.x, p.y);
-    if (dist(b.x, b.y, p.x, p.y) < range + 14 && Math.abs(angleDiff(b.lockAngle, a)) <= arc / 2 + 0.06) {
-      this.damagePlayer(Math.round(b.dmg * dmgMult), b.x, b.y, { knock: 360 });
+    for (const hero of this.living()) {
+      const a = angleTo(b.x, b.y, hero.x, hero.y);
+      if (dist(b.x, b.y, hero.x, hero.y) < range + 14 && Math.abs(angleDiff(b.lockAngle, a)) <= arc / 2 + 0.06) {
+        this.damageBody(hero, Math.round(b.dmg * dmgMult), b.x, b.y, { knock: 360 });
+      }
     }
     this.addShake(6);
     this.hitstop = Math.max(this.hitstop, strong ? 0.05 : 0.03);
@@ -2392,9 +2494,9 @@ export class DungeonScene {
         const a = ang + off;
         const bx = b.x + Math.cos(a) * beamLen;
         const by = b.y + Math.sin(a) * beamLen;
-        const d = pathDistToSegment(p.x, p.y, b.x, b.y, bx, by);
-        if (d < 35 + 12) {
-          this.damagePlayer(Math.round(b.dmg * 1.1), p.x - Math.cos(a) * 80, p.y - Math.sin(a) * 80, { knock: 180 });
+        for (const hero of this.living()) {
+          const d = pathDistToSegment(hero.x, hero.y, b.x, b.y, bx, by);
+          if (d < 35 + 12) this.damageBody(hero, Math.round(b.dmg * 1.1), hero.x - Math.cos(a) * 80, hero.y - Math.sin(a) * 80, { knock: 180 });
         }
       }
     }
@@ -2419,9 +2521,7 @@ export class DungeonScene {
           this.fx.stars(h.x, h.y, 10, [h.color, '#fff7d6', '#ffb4a8'], 200);
           this.addShake(6);
           this.game.audio.sfx('heavy', { volume: 0.38, pitch: 0.7 });
-          if (dist(p.x, p.y, h.x, h.y) <= h.r + 4) {
-            this.damagePlayer(h.dmg, h.x, h.y, { knock: 230 });
-          }
+          this.hurtCircle(h.x, h.y, h.r + 4, h.dmg, 230);
           if (h.poolDur && h.poolDur > 0 && h.poolDmg) {
             this.addPool(h.x, h.y, h.poolR ?? h.r * 0.72, 0.08, h.poolDur, h.poolDmg, h.color);
           }
@@ -2434,9 +2534,7 @@ export class DungeonScene {
           h.tickT += dt;
           if (h.tickT >= h.tickEvery) {
             h.tickT -= h.tickEvery;
-            if (dist(p.x, p.y, h.x, h.y) <= h.r * 0.86) {
-              this.damagePlayer(h.dmg, h.x, h.y, { knock: 90 });
-            }
+            this.hurtCircle(h.x, h.y, h.r * 0.86, h.dmg, 90);
           }
         }
       } else if (h.kind === 'ring') {
@@ -2447,13 +2545,17 @@ export class DungeonScene {
           const prog = (h.t - h.delay) / expand;
           const ease = 1 - (1 - prog) * (1 - prog);
           const curR = lerp(h.r0 ?? 30, h.r, ease);
-          if (!h.hit) {
-            const d = dist(p.x, p.y, h.x, h.y);
+          {
             const thickness = (h.thickness ?? 22) / 2 + 12;
-            if (Math.abs(d - curR) <= thickness) {
-              const did = this.damagePlayer(h.dmg, h.x, h.y, { knock: 180 });
-              if (did) h.hit = true;
+            let mask = h.hitSlots ?? 0;
+            for (const hero of this.living()) {
+              const bit = 1 << hero.slot;
+              if (mask & bit) continue;
+              const d = dist(hero.x, hero.y, h.x, h.y);
+              if (Math.abs(d - curR) <= thickness && this.damageBody(hero, h.dmg, h.x, h.y, { knock: 180 })) mask |= bit;
             }
+            h.hitSlots = mask;
+            h.hit = mask !== 0;
           }
           remaining.push(h);
         }
@@ -2548,9 +2650,12 @@ export class DungeonScene {
       } else {
         // Enemy projectiles hit player and allies
         let removed = false;
-        if (dist(pr.x, pr.y, p.x, p.y) < pr.r + 14) {
-          this.damagePlayer(pr.dmg, pr.x - pr.vx * 0.05, pr.y - pr.vy * 0.05);
-          removed = true;
+        for (const hero of this.living()) {
+          if (dist(pr.x, pr.y, hero.x, hero.y) < pr.r + 14) {
+            this.damageBody(hero, pr.dmg, pr.x - pr.vx * 0.05, pr.y - pr.vy * 0.05);
+            removed = true;
+            break;
+          }
         }
         if (!removed) {
           for (const a of this.allies) {
@@ -2579,9 +2684,9 @@ export class DungeonScene {
   }
 
   private updatePickups(dt: number): void {
-    const p = this.player;
     for (const pk of this.pickups) {
       if (pk.taken) continue;
+      const p = this.nearestLiving(pk.x, pk.y);
       pk.age += dt;
       pk.x += pk.vx * dt;
       pk.y += pk.vy * dt;
@@ -2597,13 +2702,13 @@ export class DungeonScene {
       }
       if (pk.age > 0.25 && d < 30) {
         pk.taken = true;
-        this.collectPickup(pk);
+        this.collectPickup(pk, p);
       }
     }
     this.pickups = this.pickups.filter((pk) => !pk.taken);
   }
 
-  private collectPickup(pk: Pickup): void {
+  private collectPickup(pk: Pickup, who: PlayerState = this.player): void {
     const st = this.game.state;
     if (pk.kind === 'pearl') {
       st.resources.pearl += pk.value;
@@ -2616,7 +2721,7 @@ export class DungeonScene {
       this.fx.stars(pk.x, pk.y, 5, ['#ffbe4d', '#fff3c4'], 100);
       this.game.audio.sfx('pickup', { volume: 0.42, pitch: 1.08 });
     } else {
-      this.healPlayer(pk.value);
+      this.healBody(who, pk.value);
       this.game.audio.sfx('heal', { volume: 0.4, pitch: 1.12 });
     }
     this.markDirty();
@@ -2887,8 +2992,11 @@ export class DungeonScene {
     const st = this.game.state;
     st.stats.playSeconds += dt;
 
+    this.syncCoop();
+    this.reviveDowned(dt);
     // Player
     this.updatePlayer(dt);
+    this.updateCoop(dt);
     if (this.player.dead) return;
 
     // Allies & enemies
@@ -2982,6 +3090,7 @@ export class DungeonScene {
     for (const e of this.enemies) items.push({ y: e.y + e.r * 0.5, draw: () => this.drawEnemyArt(ctx, e, t) });
     for (const a of this.allies) items.push({ y: a.y, draw: () => this.drawAllyArt(ctx, a, t) });
     items.push({ y: this.player.y + 8, draw: () => this.drawPlayerArt(ctx, t) });
+    for (const hero of this.coop) items.push({ y: hero.y + 8, draw: () => this.drawHeroArt(ctx, hero, t) });
     if (this.boss) items.push({ y: this.boss.y + this.boss.r * 0.55, draw: () => this.drawBossArt(ctx, this.boss!, t) });
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.draw();
@@ -3139,6 +3248,198 @@ export class DungeonScene {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+  }
+
+  private placeCoopNear(x: number, y: number): void {
+    this.coop.forEach((hero, i) => {
+      hero.x = clamp(x + 36 + i * 28, FLOOR_INNER.left, FLOOR_INNER.right);
+      hero.y = clamp(y + 18, FLOOR_INNER.top, FLOOR_INNER.bottom);
+      hero.attack = null;
+      hero.dashT = 0;
+      hero.knockVx = 0;
+      hero.knockVy = 0;
+      if (hero.down) {
+        hero.down = false;
+        hero.dead = false;
+        hero.hp = Math.max(hero.hp, Math.round(hero.maxHp * 0.5));
+      }
+    });
+  }
+
+  private syncCoop(): void {
+    const want = this.game.controls.joined().filter((s) => s.slot > 0);
+    const keep = new Set(want.map((s) => s.slot));
+    this.coop = this.coop.filter((h) => keep.has(h.slot));
+    for (const s of want) {
+      const existing = this.coop.find((h) => h.slot === s.slot);
+      if (existing) {
+        existing.padIndex = s.padIndex;
+        existing.name = s.name;
+        existing.color = s.color;
+        existing.species = s.species;
+        continue;
+      }
+      const maxHp = getMaxHp(this.game.state);
+      this.coop.push({
+        x: clamp(this.player.x + 40 + s.slot * 18, FLOOR_INNER.left, FLOOR_INNER.right),
+        y: clamp(this.player.y + 16, FLOOR_INNER.top, FLOOR_INNER.bottom),
+        hp: maxHp,
+        maxHp,
+        facing: 1,
+        attack: null,
+        attackBuffer: 0,
+        combo: 0,
+        comboExpire: 0,
+        dashT: 0,
+        dashCd: 0,
+        dashDirX: 0,
+        dashDirY: 0,
+        dashInvT: 0,
+        hurtIframes: 0.4,
+        hurtFlash: 0,
+        snackCd: 0,
+        powerCd: 0,
+        powerCdMax: 1,
+        castFlash: 0,
+        moving: false,
+        blinkAt: 1 + s.slot * 0.2,
+        knockVx: 0,
+        knockVy: 0,
+        dead: false,
+        slot: s.slot,
+        name: s.name,
+        color: s.color,
+        species: s.species,
+        down: false,
+        downT: 0,
+        aimX: this.player.x + 80,
+        aimY: this.player.y,
+        padIndex: s.padIndex,
+      });
+    }
+  }
+
+  private reviveDowned(dt: number): void {
+    if (this.wiping) return;
+    for (const b of this.bodies()) {
+      if (!b.down) continue;
+      b.downT -= dt;
+      if (b.downT <= 0) {
+        b.down = false;
+        b.dead = false;
+        b.hp = Math.max(1, Math.round(b.maxHp * 0.55));
+        b.hurtIframes = 0.8;
+        this.fx.text(b.x, b.y - 66, 'Back on your fins!', b.color, 18);
+        this.game.audio.sfx('heal', { volume: 0.4, pitch: 1.15 });
+      }
+    }
+  }
+
+  private updateCoop(dt: number): void {
+    for (const p of this.coop) {
+      const frame = this.game.controls.frame(p.slot);
+      p.dashCd = Math.max(0, p.dashCd - dt);
+      p.dashInvT = Math.max(0, p.dashInvT - dt);
+      p.hurtIframes = Math.max(0, p.hurtIframes - dt);
+      p.hurtFlash = Math.max(0, p.hurtFlash - dt);
+      p.snackCd = Math.max(0, p.snackCd - dt);
+      p.powerCd = Math.max(0, p.powerCd - dt);
+      p.castFlash = Math.max(0, p.castFlash - dt);
+      if (p.dead || p.down) continue;
+      const aim = this.aimFor(p, frame);
+      p.aimX = aim.x;
+      p.aimY = aim.y;
+      const mv = { x: frame.moveX, y: frame.moveY };
+      if (frame.dashPressed) this.tryPlayerDash(mv, p, aim);
+      if (frame.powerPressed && p.powerCd <= 0 && p.dashT <= 0) this.castPower(p, aim);
+      if (p.dashT > 0) {
+        p.dashT -= dt;
+        p.x += p.dashDirX * PLAYER_BASE_STATS.dashSpeed * dt;
+        p.y += p.dashDirY * PLAYER_BASE_STATS.dashSpeed * dt;
+      } else if (mv.x || mv.y) {
+        const w = this.weaponDef();
+        const slow = p.attack ? w.speedMult : 1;
+        const speed = PLAYER_BASE_STATS.speed * (1 + w.moveBonus) * slow;
+        p.x += mv.x * speed * dt;
+        p.y += mv.y * speed * dt;
+        if (!p.attack && mv.x) p.facing = Math.sign(mv.x);
+      }
+      if (Math.abs(p.knockVx) + Math.abs(p.knockVy) > 4) {
+        p.x += p.knockVx * dt;
+        p.y += p.knockVy * dt;
+        const decay = Math.exp(-8 * dt);
+        p.knockVx *= decay;
+        p.knockVy *= decay;
+      }
+      this.clampPlayer(p);
+      p.moving = mv.x !== 0 || mv.y !== 0 || p.dashT > 0;
+      if (frame.attackPressed) p.attackBuffer = PLAYER_BASE_STATS.attackBuffer;
+      if (frame.attackHeld && (!p.attack || p.attack.t >= p.attack.swingTime)) p.attackBuffer = Math.max(p.attackBuffer, 0.12);
+      if (p.attackBuffer > 0) {
+        p.attackBuffer = Math.max(0, p.attackBuffer - dt);
+        if (p.dashT <= 0 && (!p.attack || p.attack.t >= p.attack.swingTime + p.attack.recover * 0.32)) this.startPlayerAttack(p, aim);
+      }
+      if (p.attack) {
+        p.attack.t += dt;
+        if (p.attack.t <= p.attack.swingTime * 0.78 + 0.02) this.resolveMeleeHits(p.attack, this.weaponDef(), p);
+        if (p.attack.t >= p.attack.swingTime + p.attack.recover) {
+          p.attack = null;
+          p.comboExpire = PLAYER_BASE_STATS.comboWindow;
+        }
+      } else if (p.comboExpire > 0) {
+        p.comboExpire -= dt;
+        if (p.comboExpire <= 0) p.combo = 0;
+      }
+      if (frame.snackPressed) this.trySnack(p);
+      if (frame.interactPressed) {
+        if (this.roomId === 'entry' && dist(p.x, p.y, LIFT_PAD.x, LIFT_PAD.y) < 96) {
+          this.game.fadeTransition(() => this.game.leaveDungeonToTown('return'), 220);
+        } else if (this.roomId === 'boss' && this.floor.bossDefeated && dist(p.x, p.y, PORTAL.x, PORTAL.y) < 98) {
+          this.game.fadeTransition(() => this.game.leaveDungeonToTown('return'), 220);
+        }
+      }
+    }
+  }
+
+  private drawHeroArt(ctx: CanvasRenderingContext2D, p: PlayerState, t: number): void {
+    if (p.down) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      drawCreature(ctx, p.species, p.x, p.y + 20, { t, walking: false, facing: p.facing, scale: 0.86, shadow: true, sleep: true });
+      ctx.restore();
+      drawText(ctx, p.name, p.x, p.y - 54, { size: 13, color: p.color, strokeW: 4, font: '700' });
+      return;
+    }
+    const aim = { x: p.aimX, y: p.aimY };
+    const face = p.attack ? (Math.cos(p.attack.dir) >= 0 ? 1 : -1) : p.facing;
+    ctx.save();
+    ctx.strokeStyle = p.color;
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y + 24, 18, 7, 0, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+    if (p.hurtIframes > 0 && p.dashInvT <= 0) ctx.globalAlpha = Math.floor(p.hurtIframes * 22) % 2 === 0 ? 0.55 : 1;
+    drawCreature(ctx, p.species, p.x, p.y + 20, {
+      t,
+      walking: p.moving || p.dashT > 0,
+      facing: face,
+      lookX: clamp(aim.x - p.x, -1, 1),
+      lookY: clamp(aim.y - p.y, -1, 1),
+      blink: p.blinkAt < 0,
+      scale: 0.9,
+      shadow: true,
+    });
+    ctx.globalAlpha = 1;
+    if (p.attack) {
+      const a = p.attack;
+      const w = this.weaponDef();
+      const prog = clamp(a.t / a.swingTime, 0, 1);
+      const fade = a.t <= a.swingTime ? 1 : 0.4;
+      drawSlashArc(ctx, p.x, p.y, a.dir, w.range * 0.9, w.arc, prog, fade, p.color, a.n === 3, false, false);
+    }
+    drawText(ctx, p.name, p.x, p.y - 58, { size: 13, color: p.color, strokeW: 4, font: '700' });
   }
 
   private drawPlayerArt(ctx: CanvasRenderingContext2D, t: number): void {

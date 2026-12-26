@@ -247,5 +247,6 @@ export type ModalName =
   | 'map'
   | 'help'
   | 'pause'
+  | 'settings'
   | 'confirm'
   | 'credits';

@@ -167,8 +167,12 @@ Each depth has its own palette, floor motif, ambient particles, music mood and b
 | `Esc` | Cancel placement / Pause menu / close a panel |
 | `H` | How to Play |
 | `Enter` | Start/Continue from the title, or finish the ending screen |
+| Controller | Any standard gamepad. Xbox labels: left stick move, right stick aim, **A** interact, **B** dash, **X** attack, **Y** power, **LB** snack, **Menu** pause, **View** map |
+| Second controller | Press **Menu** to join as your own tidekeeper (up to 4 on one screen) |
 
-> TIDELIGHT is built for a desktop browser with a mouse and keyboard at 16:9 (the stage scales to fit any window). There is no touch or gamepad support in this prototype.
+Open **Settings** from the title or pause menu to change graphics, resolution, FPS cap, fullscreen, screen shake, volumes, rumble, and every keyboard or controller binding.
+
+> Couch co-op is local: up to four tidekeepers share one haven and one loot pile, each with their own heart. A fallen friend catches a current and comes back; only a full wipe sends everyone home, and nothing is lost. Online play needs a relay server, so it is not in this Pages build. Arrow keys can stand in for a second player from Settings → Players.
 
 ### First 15 minutes
 
@@ -280,12 +284,12 @@ scripts/capture.mjs        reproducible docs screenshot capture
 
 This is a deliberately scoped prototype:
 
-- **Single-player only.** The sketch page mentions multiplayer; TIDELIGHT currently delivers the "bring citizens to fight" fantasy through up to two AI Guardian allies. Real co-op / multiplayer is a natural next step.
-- **Desktop mouse + keyboard.** No touch controls, gamepad support or key rebinding yet.
+- **Local co-op, not online.** Up to four players on one screen (keyboard + any standard controllers, Xbox button names). Online would need a relay this static site does not have.
+- **No touch controls.** Desktop mouse, keyboard, and gamepad. Bindings, resolution, FPS, and graphics live in Settings.
 - **One save slot** in `localStorage` (no cloud saves or multiple profiles).
 - **Content scope:** four depths, four bosses, sixteen boss patterns, six enemy families, five weapons, four powers, five citizens, seven buildings and two crops — tuned for a complete 20–35 minute arc plus free play.
 - **Balance is prototyped, not live-ops tuned**; echo rematches reuse the same patterns, and procedural art/music favor cohesion over bespoke animation frames.
-- Possible future additions: local co-op play, more crops and recipes, extra depth modifiers, controller/touch input, accessibility options (screen shake/damage flashes toggles, remapping), more languages and a deeper town-decoration system.
+- Possible future additions: online co-op (needs a small relay), more crops and recipes, extra depth modifiers, touch input, more languages, and a deeper town-decoration system.
 
 ## Credits & inspiration
 

@@ -69,6 +69,7 @@ export const ICONS: Record<string, string> = {
   info: `<circle cx="12" cy="12" r="9.2" fill="#16394d" ${S}/><circle cx="12" cy="8" r="1.4" fill="#ffe08a"/><path d="M12 11.2v5.2" stroke="#ffe08a" stroke-width="2.6" stroke-linecap="round"/>`,
   refresh: `<path d="M19.4 9.6A8 8 0 0 0 5 7.4M4.6 14.4A8 8 0 0 0 19 16.6" fill="none" stroke="#8cecff" stroke-width="2.4" stroke-linecap="round"/><path d="M19.8 4.6v5.2h-5.2M4.2 19.4v-5.2h5.2" fill="none" stroke="#8cecff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
   swords: `<path d="M4 4l4.6 12.2 2.2-2.2M20 4l-4.6 12.2-2.2-2.2" fill="none" stroke="#bfe8ff" stroke-width="2.4" stroke-linecap="round"/><path d="M9.8 14.4 4.4 19.8M14.2 14.4l5.4 5.4M3.2 16.2l4.6 4.6M20.8 16.2l-4.6 4.6" stroke="#ffd76e" stroke-width="2.4" stroke-linecap="round"/>`,
+  gear: `<circle cx="12" cy="12" r="3.2" fill="#ffe08a" ${S}/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.1 5.1l1.6 1.6M17.3 17.3l1.6 1.6M18.9 5.1l-1.6 1.6M6.7 17.3l-1.6 1.6" stroke="#7fe9ff" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="12" r="7.4" fill="none" stroke="#fff3c4" stroke-width="1.6" stroke-dasharray="2.2 3.4"/>`,
 };
 
 export function icon(name: string, size = 22, className = ''): string {

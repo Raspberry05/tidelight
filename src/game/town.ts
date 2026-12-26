@@ -19,7 +19,7 @@ import {
   WEAPONS,
   getDepth,
 } from './data';
-import type { BuildingId, BuildingInst, Citizen, CropKind, InteractPrompt, Job, MetaState, NodeInst, Objective, Plot, ResourceKey, WeaponDef } from './types';
+import type { BuildingId, BuildingInst, Citizen, CropKind, InteractPrompt, Job, MetaState, NodeInst, Objective, Plot, ResourceKey, Species, WeaponDef } from './types';
 import {
   addResources,
   canAfford,
@@ -50,6 +50,7 @@ import {
 import { CREAM, GOLD, drawCreature, drawHeldWeapon, drawJobBadge, drawText } from './art';
 import { drawSlashArc } from './combatArt';
 import { TAU, angleTo, clamp, damp, dist, insideEllipse, rand, randInt, rgba, uid } from './util';
+import type { ControlFrame } from './controls';
 import type { Game } from './game';
 
 interface Collider {
@@ -94,6 +95,15 @@ interface PlayerState {
   moving: boolean;
   blinkAt: number;
   hammerT: number;
+  aimX: number;
+  aimY: number;
+}
+
+interface TownBuddy extends PlayerState {
+  slot: number;
+  name: string;
+  color: string;
+  species: Species;
 }
 
 type CtState = 'roamIdle' | 'roamMove' | 'goto' | 'work' | 'buildWork';
@@ -148,7 +158,8 @@ export interface TownHud {
 export class TownScene {
   private game: Game;
   private fx = new FxSystem();
-  private player: PlayerState;
+  player: PlayerState;
+  coop: TownBuddy[] = [];
   private citizensRt = new Map<string, CitizenRt>();
   private cam = { x: 0, y: 0 };
   private placement: { type: BuildingId; col: number; row: number; x: number; y: number; valid: boolean } | null = null;
@@ -184,6 +195,8 @@ export class TownScene {
       moving: false,
       blinkAt: 1.4,
       hammerT: 0,
+      aimX: TOWN_SPAWN.x + 80,
+      aimY: TOWN_SPAWN.y,
     };
     this.syncCitizens(true);
     this.cam.x = clamp(this.player.x - 800, 0, 320);
@@ -223,12 +236,14 @@ export class TownScene {
 
   syncPlayerStats(): void {
     const max = getMaxHp(this.game.state);
-    if (max !== this.player.maxHp) {
-      const diff = max - this.player.maxHp;
-      this.player.maxHp = max;
-      if (diff > 0) this.player.hp = Math.min(max, this.player.hp + diff);
-      else this.player.hp = Math.min(max, this.player.hp);
-    }
+    const apply = (p: PlayerState) => {
+      if (max === p.maxHp) return;
+      const diff = max - p.maxHp;
+      p.maxHp = max;
+      p.hp = diff > 0 ? Math.min(max, p.hp + diff) : Math.min(max, p.hp);
+    };
+    apply(this.player);
+    for (const b of this.coop) apply(b);
   }
 
   syncCitizens(initial = false): void {
@@ -575,7 +590,15 @@ export class TownScene {
   }
 
   private aimPoint(): { x: number; y: number } {
+    const f = this.game.controls.frame(0);
+    if (f.aimActive) return { x: this.player.x + f.aimX * 280, y: this.player.y - 20 + f.aimY * 220 };
     return { x: this.game.input.mouse.x + this.cam.x, y: this.game.input.mouse.y + this.cam.y };
+  }
+
+  private aimFor(body: PlayerState, frame: ControlFrame): { x: number; y: number } {
+    if (frame.aimActive) return { x: body.x + frame.aimX * 280, y: body.y - 20 + frame.aimY * 220 };
+    if (frame.moveX || frame.moveY) return { x: body.x + frame.moveX * 220, y: body.y - 20 + frame.moveY * 180 };
+    return { x: body.aimX, y: body.aimY };
   }
 
   private tryDash(mv: { x: number; y: number }): void {
@@ -633,21 +656,24 @@ export class TownScene {
   }
 
   private updatePlayer(dt: number): void {
-    const input = this.game.input;
+    const frame = this.game.controls.frame(0);
     const p = this.player;
     const st = this.game.state;
+    const aim = this.aimPoint();
+    p.aimX = aim.x;
+    p.aimY = aim.y;
 
     p.dashCd = Math.max(0, p.dashCd - dt);
     p.snackCd = Math.max(0, p.snackCd - dt);
     p.blinkAt -= dt;
     if (p.blinkAt < -0.12) p.blinkAt = rand(2.2, 4.2);
 
-    const mv = input.moveVector();
+    const mv = { x: frame.moveX, y: frame.moveY };
     const moving = mv.x !== 0 || mv.y !== 0;
 
     // Channeling blocks movement; moving or dashing/attacking cancels it.
     if (p.channel) {
-      const wantsCancel = moving || input.mousePressed || input.wasPressed('KeyJ') || input.wasPressed('Space') || input.wasPressed('ShiftLeft') || input.wasPressed('ShiftRight') || p.dashT > 0;
+      const wantsCancel = moving || frame.attackPressed || frame.dashPressed || p.dashT > 0;
       if (wantsCancel) {
         p.channel = null;
       } else {
@@ -683,7 +709,7 @@ export class TownScene {
     }
 
     // Dash input
-    if (input.wasPressed('Space') || input.wasPressed('ShiftLeft') || input.wasPressed('ShiftRight')) {
+    if (frame.dashPressed) {
       this.tryDash(mv);
     }
 
@@ -707,12 +733,11 @@ export class TownScene {
     // Collide with world
     this.resolvePlayerCollisions(p);
 
-    // Attack buffer: mouse click, J tap, or holding either
-    if (input.mousePressed || input.wasPressed('KeyJ')) {
+    // Attack buffer: mouse click, bound key, or a controller trigger
+    if (!this.placement && frame.attackPressed) {
       p.attackBuffer = PLAYER_BASE_STATS.attackBuffer;
-      input.mousePressed = false;
     }
-    if (input.mouse.down || input.isDown('KeyJ')) {
+    if (!this.placement && frame.attackHeld) {
       if (!p.attack || p.attack.t >= p.attack.swingTime) p.attackBuffer = Math.max(p.attackBuffer, 0.12);
     }
     if (p.attackBuffer > 0) {
@@ -741,7 +766,161 @@ export class TownScene {
     }
 
     // Snack
-    if (input.wasPressed('KeyQ')) this.trySnack();
+    if (frame.snackPressed) this.trySnack();
+  }
+
+  private makeBuddy(slot: number, look: { name: string; species: Species; color: string }): TownBuddy {
+    const max = getMaxHp(this.game.state);
+    return {
+      slot,
+      name: look.name,
+      color: look.color,
+      species: look.species,
+      x: this.player.x + (slot - 2) * 46,
+      y: this.player.y + 28,
+      facing: 1,
+      hp: max,
+      maxHp: max,
+      attack: null,
+      attackBuffer: 0,
+      combo: 0,
+      comboExpire: 0,
+      dashT: 0,
+      dashCd: 0,
+      dashDirX: 0,
+      dashDirY: 0,
+      snackCd: 0,
+      channel: null,
+      moving: false,
+      blinkAt: 1.2 + slot * 0.3,
+      hammerT: 0,
+      aimX: this.player.x + 80,
+      aimY: this.player.y,
+    };
+  }
+
+  private syncBuddies(): void {
+    const want = this.game.controls.joined().filter((s) => s.slot > 0);
+    const keep = new Set(want.map((s) => s.slot));
+    this.coop = this.coop.filter((b) => keep.has(b.slot));
+    for (const s of want) {
+      if (this.coop.some((b) => b.slot === s.slot)) continue;
+      this.coop.push(this.makeBuddy(s.slot, s));
+    }
+  }
+
+  private updateBuddies(dt: number): void {
+    this.syncBuddies();
+    for (const b of this.coop) this.updateBuddy(b, this.game.controls.frame(b.slot), dt);
+  }
+
+  private updateBuddy(p: TownBuddy, frame: ControlFrame, dt: number): void {
+    const st = this.game.state;
+    const aim = this.aimFor(p, frame);
+    p.aimX = aim.x;
+    p.aimY = aim.y;
+    p.dashCd = Math.max(0, p.dashCd - dt);
+    p.snackCd = Math.max(0, p.snackCd - dt);
+    p.blinkAt -= dt;
+    if (p.blinkAt < -0.12) p.blinkAt = rand(2.2, 4.4);
+    const mv = { x: frame.moveX, y: frame.moveY };
+    const moving = mv.x !== 0 || mv.y !== 0;
+    if (p.channel) {
+      if (moving || frame.attackPressed || frame.dashPressed) p.channel = null;
+      else {
+        const node = st.nodes.find((n) => n.id === p.channel!.nodeId);
+        if (!node || node.regrow > 0) p.channel = null;
+        else {
+          p.channel.t += dt;
+          p.facing = node.x >= p.x ? 1 : -1;
+          if (p.channel.t >= p.channel.dur) {
+            p.channel = null;
+            this.finishNodeGather(node, 'player');
+          }
+          p.moving = false;
+          return;
+        }
+      }
+    }
+    if (frame.dashPressed && p.dashCd <= 0) {
+      let dx = mv.x;
+      let dy = mv.y;
+      if (dx === 0 && dy === 0) {
+        const a = angleTo(p.x, p.y - 20, aim.x, aim.y);
+        dx = Math.cos(a);
+        dy = Math.sin(a);
+      }
+      p.dashDirX = dx;
+      p.dashDirY = dy;
+      p.dashT = PLAYER_BASE_STATS.dashTime;
+      p.dashCd = PLAYER_BASE_STATS.dashCooldown;
+      this.fx.bubbles(p.x, p.y - 28, 5);
+      this.game.audio.sfx('dash', { volume: 0.4, pitch: rand(1.02, 1.14) });
+    }
+    if (p.dashT > 0) {
+      p.dashT -= dt;
+      p.x += p.dashDirX * PLAYER_BASE_STATS.dashSpeed * dt;
+      p.y += p.dashDirY * PLAYER_BASE_STATS.dashSpeed * dt;
+    } else if (moving) {
+      const speed = PLAYER_BASE_STATS.speed * (1 + getMoveSpeedBonus(st));
+      p.x += mv.x * speed * dt;
+      p.y += mv.y * speed * dt;
+      if (mv.x !== 0) p.facing = Math.sign(mv.x);
+    }
+    p.moving = moving || p.dashT > 0;
+    this.resolvePlayerCollisions(p);
+    if (frame.attackPressed) p.attackBuffer = PLAYER_BASE_STATS.attackBuffer;
+    if (frame.attackHeld && (!p.attack || p.attack.t >= p.attack.swingTime)) p.attackBuffer = Math.max(p.attackBuffer, 0.12);
+    if (p.attackBuffer > 0) {
+      p.attackBuffer = Math.max(0, p.attackBuffer - dt);
+      if (!p.attack || p.attack.t >= p.attack.swingTime + p.attack.recover * 0.32) {
+        p.attackBuffer = 0;
+        const def = this.weaponDef();
+        const n = (p.comboExpire > 0 && p.combo > 0 && p.combo < 3 ? p.combo + 1 : 1) as 1 | 2 | 3;
+        p.combo = n;
+        p.comboExpire = 0;
+        const dir = angleTo(p.x, p.y - 24, aim.x, aim.y);
+        p.attack = { t: 0, dir, n, swingTime: def.swingTime, recover: def.recover, weapon: def };
+        p.facing = Math.cos(dir) >= 0 ? 1 : -1;
+        this.game.audio.sfx(n === 3 ? 'attack3' : 'attack1', { volume: 0.35, pitch: rand(1.02, 1.12) });
+      }
+    }
+    if (p.attack) {
+      p.attack.t += dt;
+      if (p.attack.t >= p.attack.swingTime + p.attack.recover) {
+        p.attack = null;
+        p.comboExpire = PLAYER_BASE_STATS.comboWindow;
+      }
+    } else if (p.comboExpire > 0) {
+      p.comboExpire -= dt;
+      if (p.comboExpire <= 0) p.combo = 0;
+    }
+    if (frame.snackPressed) this.snackBody(p);
+    if (frame.interactPressed) this.interactBody(p);
+    if (frame.interactHeld) {
+      const near = this.nearFor(p.x, p.y);
+      if (near?.kind === 'scaffold' && !near.building.built) {
+        p.facing = near.building.x >= p.x ? 1 : -1;
+        this.addBuildProgress(near.building, 11.5 * dt, 'player');
+      }
+    }
+  }
+
+  private snackBody(p: PlayerState): void {
+    const st = this.game.state;
+    if (p.snackCd > 0 || p.hp >= p.maxHp) return;
+    if (st.resources.berry <= 0) {
+      this.fx.text(p.x, p.y - 86, 'No Sunberries!', '#ffcfc8', 18);
+      return;
+    }
+    st.resources.berry -= 1;
+    const heal = Math.min(TIDE_SNACK_HEAL, p.maxHp - p.hp);
+    p.hp += heal;
+    p.snackCd = PLAYER_BASE_STATS.snackCooldown;
+    this.fx.text(p.x, p.y - 88, `+${Math.round(heal)} HP`, '#b6ffbf', 20);
+    this.game.audio.sfx('heal', { volume: 0.45 });
+    this.markDirty();
+    this.game.ui.updateResources();
   }
 
   private resolvePlayerCollisions(p: PlayerState): void {
@@ -802,6 +981,53 @@ export class TownScene {
   }
 
   // ── Interaction discovery ──────────────────────────────────────────────────
+  private nearFor(x: number, y: number): NearInfo | null {
+    const st = this.game.state;
+    const cands: NearInfo[] = [];
+    for (const plot of st.plots) {
+      const d = dist(x, y - 8, plot.x, plot.y);
+      if (d < 92) cands.push({ kind: 'plot', plot, action: this.plotActionFor(plot), score: d / 92 });
+    }
+    for (const n of st.nodes) {
+      if (n.regrow > 0) continue;
+      const d = dist(x, y, n.x, n.y);
+      if (d < 78) cands.push({ kind: 'node', node: n, score: d / 78 });
+    }
+    for (const b of st.buildings) {
+      if (b.built) continue;
+      const d = dist(x, y, b.x, b.y);
+      if (d < 88) cands.push({ kind: 'scaffold', building: b, score: d / 88 });
+    }
+    for (const id of ['lift', 'nest', 'altar'] as const) {
+      const lm = LANDMARKS[id];
+      const d = dist(x, y, lm.x, lm.y);
+      if (d < lm.radius) cands.push({ kind: 'landmark', id, score: d / lm.radius });
+    }
+    cands.sort((a, b) => a.score - b.score);
+    return cands[0] ?? null;
+  }
+
+  private interactBody(p: TownBuddy): void {
+    if (p.channel || this.placement) return;
+    const near = this.nearFor(p.x, p.y);
+    if (!near) return;
+    if (near.kind === 'landmark') {
+      if (near.id === 'lift') this.game.ui.openModal('lift');
+      else if (near.id === 'nest') this.game.hatchEgg();
+      else this.game.ui.openModal('altar');
+      this.game.audio.sfx('click');
+      return;
+    }
+    if (near.kind === 'plot') {
+      this.applyPlotAction(near.plot, 'player');
+      return;
+    }
+    if (near.kind === 'node') {
+      p.channel = { nodeId: near.node.id, t: 0, dur: 0.72, nextFx: 0.06 };
+      p.facing = near.node.x >= p.x ? 1 : -1;
+    }
+  }
+
   private computeNear(): void {
     const p = this.player;
     const st = this.game.state;
@@ -1385,9 +1611,17 @@ export class TownScene {
     this.frameColliders = this.buildColliders();
     this.syncPlayerStats();
 
-    // Camera
-    const tx = clamp(this.player.x - 800, 0, TOWN_WORLD.w - 1600);
-    const ty = clamp(this.player.y - 540, 0, 220);
+    // Camera follows the whole couch, not just Lumi.
+    this.syncBuddies();
+    let gx = this.player.x;
+    let gy = this.player.y;
+    for (const b of this.coop) {
+      gx += b.x;
+      gy += b.y;
+    }
+    const nBodies = 1 + this.coop.length;
+    const tx = clamp(gx / nBodies - 800, 0, TOWN_WORLD.w - 1600);
+    const ty = clamp(gy / nBodies - 540, 0, 220);
     this.cam.x = damp(this.cam.x, tx, 5.5, dt);
     this.cam.y = damp(this.cam.y, ty, 4.5, dt);
 
@@ -1396,17 +1630,18 @@ export class TownScene {
 
     // Player update
     this.updatePlayer(dt);
+    this.updateBuddies(dt);
 
-    // Interactions & F / E press
+    // Interactions & F / E press (bindings + controller A)
     this.computeNear();
-    const fPressed = input.wasPressed('KeyF') || input.wasPressed('KeyE');
+    const fPressed = this.game.controls.frame(0).interactPressed;
     if (fPressed && !this.placement) {
       this.interact();
       // Recompute after interaction (e.g., harvest changed state)
       this.computeNear();
     }
     // Hold F to help build nearby scaffolds
-    if (!this.placement && this.near?.kind === 'scaffold' && input.isDown('KeyF') && !this.player.channel) {
+    if (!this.placement && this.near?.kind === 'scaffold' && this.game.controls.frame(0).interactHeld && !this.player.channel) {
       const b = this.near.building;
       if (!b.built) {
         this.player.facing = b.x >= this.player.x ? 1 : -1;
@@ -1490,8 +1725,9 @@ export class TownScene {
         draw: () => this.drawCitizen(ctx, c, rt, t),
       });
     }
-    // Player
+    // Players
     items.push({ y: this.player.y, draw: () => this.drawPlayer(ctx, t) });
+    for (const b of this.coop) items.push({ y: b.y, draw: () => this.drawBuddy(ctx, b, t) });
 
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.draw();
@@ -1538,6 +1774,7 @@ export class TownScene {
       drawCreature(ctx, 'otter', p.x - p.dashDirX * 26, p.y - p.dashDirY * 26, { t, isPlayer: true, walking: true, facing: face, scale: 1.02, shadow: false });
       ctx.restore();
     }
+    if (this.coop.length) this.drawSeatRing(ctx, p.x, p.y + 2, '#ffd27a');
     drawCreature(ctx, 'otter', p.x, p.y, {
       t,
       isPlayer: true,
@@ -1574,6 +1811,42 @@ export class TownScene {
         }
       }
     }
+  }
+
+  private drawSeatRing(ctx: CanvasRenderingContext2D, x: number, y: number, color: string): void {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(x, y + 6, 20, 8, 0, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawBuddy(ctx: CanvasRenderingContext2D, p: TownBuddy, t: number): void {
+    const aim = { x: p.aimX, y: p.aimY };
+    const dx = aim.x - p.x;
+    const dy = aim.y - (p.y - 34);
+    const len = Math.hypot(dx, dy) || 1;
+    const face = p.attack ? (Math.cos(p.attack.dir) >= 0 ? 1 : -1) : p.facing;
+    this.drawSeatRing(ctx, p.x, p.y + 2, p.color);
+    drawCreature(ctx, p.species, p.x, p.y, {
+      t,
+      walking: p.moving || p.dashT > 0,
+      facing: face,
+      lookX: clamp(dx / len, -1, 1),
+      lookY: clamp(dy / len, -1, 1),
+      blink: p.blinkAt < 0,
+      shadow: true,
+    });
+    if (p.attack) {
+      const a = p.attack;
+      const prog = clamp(a.t / a.swingTime, 0, 1);
+      const fade = a.t <= a.swingTime ? 1 : clamp(1 - (a.t - a.swingTime) / Math.max(0.12, a.recover + 0.06), 0, 1);
+      drawSlashArc(ctx, p.x, p.y - 28, a.dir, a.weapon.range, a.weapon.arc, prog, fade, p.color, a.n === 3, false, false);
+    }
+    drawText(ctx, p.name, p.x, p.y - 78, { size: 14, color: p.color, strokeW: 4, font: '700' });
   }
 
   private drawCitizen(ctx: CanvasRenderingContext2D, c: Citizen, rt: CitizenRt, t: number): void {

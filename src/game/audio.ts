@@ -920,6 +920,8 @@ export class AudioEngine {
   private noiseBufs: NoiseBuffers | null = null;
 
   private isMuted = false;
+  private musicVol = 1;
+  private sfxVol = 1;
   /** Desired / pending music mode. Stored even before unlock. */
   private mode: MusicMode = 'none';
   /** Current active channel (null when mode is 'none' or before unlock). */
@@ -973,6 +975,20 @@ export class AudioEngine {
       }
     } catch {
       // Audio is never allowed to break the game.
+    }
+  }
+
+  /** Music and SFX bus levels, 0..1, independent of the mute switch. */
+  setMix(music: number, sfx: number): void {
+    this.musicVol = clamp(music, 0, 1);
+    this.sfxVol = clamp(sfx, 0, 1);
+    try {
+      if (!this.ctx || !this.ready) return;
+      const now = this.ctx.currentTime;
+      if (this.musicSum) rampParam(this.musicSum.gain, MUSIC_LEVEL * this.musicVol, now, 0.08);
+      if (this.sfxSum) rampParam(this.sfxSum.gain, SFX_LEVEL * this.sfxVol, now, 0.08);
+    } catch {
+      /* ignore */
     }
   }
 
@@ -1133,10 +1149,10 @@ export class AudioEngine {
     master.gain.value = this.isMuted ? 0 : MASTER_LEVEL;
 
     const musicSum = ctx.createGain();
-    musicSum.gain.value = MUSIC_LEVEL;
+    musicSum.gain.value = MUSIC_LEVEL * this.musicVol;
 
     const sfxSum = ctx.createGain();
-    sfxSum.gain.value = SFX_LEVEL;
+    sfxSum.gain.value = SFX_LEVEL * this.sfxVol;
 
     musicSum.connect(master);
     sfxSum.connect(master);

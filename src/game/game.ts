@@ -23,6 +23,8 @@ import {
 } from './state';
 import { Input } from './input';
 import { AudioEngine, type MusicMode } from './audio';
+import { Controls } from './controls';
+import { applyRenderTune, loadPrefs, savePrefs, type GamePrefs } from './settings';
 import { UI } from '../ui/ui';
 import { TownScene } from './town';
 import { DungeonScene } from './dungeon';
@@ -41,6 +43,8 @@ export class Game {
   input: Input;
   audio: AudioEngine;
   ui: UI;
+  controls: Controls;
+  prefs: GamePrefs;
   transitioning = false;
   time = 0;
   titleT = 0;
@@ -55,6 +59,10 @@ export class Game {
   private quality = 1;
   private hatchBusy = false;
   private fadeToken = 0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private fpsReadout = 0;
+  private fpsClock = 0;
 
   constructor() {
     this.canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -64,13 +72,22 @@ export class Game {
     this.saveExists = !!loaded;
     this.state = loaded ?? createInitialState();
     this.input = new Input();
+    this.prefs = loadPrefs();
+    applyRenderTune(this.prefs);
+    this.controls = new Controls(this.prefs);
     this.audio = new AudioEngine();
     this.audio.setMuted(!this.state.settings.sound);
+    this.audio.setMix(this.prefs.musicVolume, this.prefs.sfxVolume);
     this.ui = new UI(this);
     this.ui.updateSoundIcon();
 
     this.input.attach(this.stage, this.canvas, (code, e) => this.onKeyDown(code, e));
     window.addEventListener('resize', () => this.onResize());
+    document.addEventListener('fullscreenchange', () => {
+      this.prefs.fullscreen = !!document.fullscreenElement;
+      savePrefs(this.prefs);
+      this.onResize();
+    });
     // Unlock audio on any first gesture (idempotent inside the engine).
     window.addEventListener('pointerdown', () => this.audio.unlock(), { capture: true });
     window.addEventListener('keydown', () => this.audio.unlock(), { capture: true });
@@ -82,15 +99,24 @@ export class Game {
   }
 
   // ── Stage scaling ──────────────────────────────────────────────────────────
+  private displayBox(): { w: number; h: number } {
+    const mode = this.prefs?.resolution ?? 'auto';
+    if (mode === 'auto') return { w: window.innerWidth, h: window.innerHeight };
+    const [rw, rh] = mode.split('x').map((n) => Number(n));
+    return { w: Math.min(window.innerWidth, rw), h: Math.min(window.innerHeight, rh) };
+  }
+
   private onResize(): void {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const box = this.displayBox();
+    const vw = box.w;
+    const vh = box.h;
     const s = Math.min(vw / 1600, vh / 900);
-    const left = (vw - 1600 * s) / 2;
-    const top = (vh - 900 * s) / 2;
+    const left = (window.innerWidth - 1600 * s) / 2;
+    const top = (window.innerHeight - 900 * s) / 2;
     this.stage.style.transform = `translate(${left}px, ${top}px) scale(${s})`;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const q = clamp(s * dpr, 1, 2);
+    const dprCap = this.prefs?.graphics === 'performance' ? 1 : this.prefs?.graphics === 'beautiful' ? 2 : 1.5;
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    const q = clamp(s * dpr, 0.7, dprCap);
     this.quality = q;
     const w = Math.round(1600 * q);
     const h = Math.round(900 * q);
@@ -499,6 +525,20 @@ export class Game {
     return true;
   }
 
+  updatePrefs(patch: Partial<GamePrefs>, opts: { rebind?: boolean } = {}): void {
+    Object.assign(this.prefs, patch);
+    if (opts.rebind) this.controls.setPrefs(this.prefs);
+    applyRenderTune(this.prefs);
+    this.audio.setMix(this.prefs.musicVolume, this.prefs.sfxVolume);
+    savePrefs(this.prefs);
+    this.onResize();
+    if (this.prefs.fullscreen && !document.fullscreenElement) {
+      document.getElementById('viewport')?.requestFullscreen?.().catch(() => undefined);
+    } else if (!this.prefs.fullscreen && document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => undefined);
+    }
+  }
+
   toggleSound(): void {
     const next = !this.state.settings.sound;
     this.state.settings.sound = next;
@@ -547,6 +587,10 @@ export class Game {
   // ── Keyboard routing ────────────────────────────────────────────────────────
   private onKeyDown(code: string, e: KeyboardEvent): void {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (this.controls.consumeCaptureKey(code)) {
+      this.ui.refreshSettings();
+      return;
+    }
     if (this.ui.isModalOpen()) {
       this.ui.handleModalKey(code);
       return;
@@ -560,7 +604,7 @@ export class Game {
       return;
     }
     if (this.transitioning) return;
-    if (code === 'Escape') {
+    if (this.controls.matches('pause', code)) {
       if (this.town?.isPlacing()) {
         this.town.cancelPlacement();
       } else {
@@ -569,7 +613,7 @@ export class Game {
       }
       return;
     }
-    if (code === 'KeyB' && this.scene === 'town' && this.town) {
+    if (this.controls.matches('build', code) && this.scene === 'town' && this.town) {
       if (this.town.isPlacing()) this.town.cancelPlacement();
       else {
         this.audio.sfx('click');
@@ -577,17 +621,17 @@ export class Game {
       }
       return;
     }
-    if (code === 'Tab') {
+    if (this.controls.matches('citizens', code)) {
       this.audio.sfx('click');
       this.ui.openModal('citizens');
       return;
     }
-    if (code === 'KeyM' && this.scene === 'dungeon' && this.dungeon) {
+    if (this.controls.matches('map', code) && this.scene === 'dungeon' && this.dungeon) {
       this.audio.sfx('click');
       this.ui.openModal('map');
       return;
     }
-    if (code === 'KeyH') {
+    if (this.controls.matches('help', code)) {
       this.ui.openHelp();
     }
   }
@@ -609,23 +653,73 @@ export class Game {
     }
   }
 
+  private applyControlEvents(): void {
+    for (const ev of this.controls.takeEvents()) {
+      if (this.scene === 'town' || this.scene === 'dungeon') {
+        this.ui.toast(ev.text, ev.type === 'leave' ? 'idle' : 'heart', ev.type === 'leave' ? 'info' : 'good');
+      }
+    }
+    if (this.ui.isModalOpen() || this.transitioning) return;
+    if (this.scene !== 'town' && this.scene !== 'dungeon') return;
+    if (this.controls.pauseEdge()) {
+      this.audio.sfx('click');
+      this.ui.openModal('pause');
+      return;
+    }
+    const utility = this.controls.frames.some((f) => f.utilityPressed);
+    if (utility && this.scene === 'dungeon' && this.dungeon) {
+      this.audio.sfx('click');
+      this.ui.openModal('map');
+    } else if (utility && this.scene === 'town') {
+      this.audio.sfx('click');
+      this.ui.openModal('citizens');
+    }
+  }
+
   // ── Main loop ──────────────────────────────────────────────────────────────
   private frame(ts: number): void {
-    const dt = clamp((ts - this.lastTs) / 1000, 0, 0.05);
+    const raw = clamp((ts - this.lastTs) / 1000, 0, 0.05);
     this.lastTs = ts;
+    const cap = this.prefs.fpsCap;
+    if (cap > 0) {
+      this.fpsAccum += raw;
+      const step = 1 / cap;
+      if (this.fpsAccum < step * 0.9) {
+        requestAnimationFrame((t) => this.frame(t));
+        return;
+      }
+      const dt = Math.min(this.fpsAccum, 0.05);
+      this.fpsAccum = 0;
+      this.stepFrame(dt);
+    } else {
+      this.stepFrame(raw);
+    }
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private stepFrame(dt: number): void {
+    this.fpsFrames += 1;
+    this.fpsClock += dt;
+    if (this.fpsClock >= 0.4) {
+      this.fpsReadout = Math.round(this.fpsFrames / this.fpsClock);
+      this.fpsFrames = 0;
+      this.fpsClock = 0;
+      this.ui.setFps(this.prefs.showFps ? this.fpsReadout : 0);
+    }
     try {
       this.tick(dt);
       this.render();
     } catch (err) {
-      // Keep the loop alive; log once so automated tests can surface it.
       console.error('[Tidelight] frame error', err);
     }
-    requestAnimationFrame((t) => this.frame(t));
   }
 
   private tick(dt: number): void {
     this.time += dt;
     this.audio.update(dt);
+    this.controls.poll(this.input, dt);
+    this.applyControlEvents();
+    this.ui.pumpController();
     if (this.scene === 'title') {
       this.titleT += dt;
       this.input.endFrame();

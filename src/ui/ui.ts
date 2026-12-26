@@ -36,6 +36,7 @@ import type {
   WeaponId,
 } from '../game/types';
 import { canAfford, getTitleMeta, isRecipeUnlocked } from '../game/state';
+import { ACTION_LABEL, ACTION_ORDER, labelKeys, labelPad, type ActionId } from '../game/settings';
 import { icon } from '../game/icons';
 import { drawCreature, drawHeldWeapon, GOLD } from '../game/art';
 import { clamp, escapeHtml, formatTime, rgba } from '../game/util';
@@ -79,6 +80,9 @@ export class UI {
   private game: Game;
   modal: ModalName | null = null;
   modalData: Record<string, any> | null = null;
+  private settingsTab: 'display' | 'audio' | 'controls' | 'players' = 'display';
+  private settingsReturn: ModalName | null = null;
+  private focusIdx = 0;
   private modalClosable = true;
   private timers = new Set<number>();
   private portraitSpecs: PortraitSpec[] = [];
@@ -172,6 +176,10 @@ export class UI {
     });
     byId<HTMLButtonElement>('btn-how').addEventListener('click', () => {
       this.openHelp();
+    });
+    byId<HTMLButtonElement>('btn-settings').addEventListener('click', () => {
+      this.game.audio.sfx('click');
+      this.openModal('settings');
     });
     byId<HTMLButtonElement>('btn-help').addEventListener('click', () => this.openHelp());
     byId<HTMLButtonElement>('btn-sound').addEventListener('click', () => this.game.toggleSound());
@@ -306,6 +314,98 @@ export class UI {
     }
   }
 
+  setFps(n: number): void {
+    const el = document.getElementById('fps-readout');
+    if (!el) return;
+    if (!n) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    el.textContent = `${n} FPS`;
+  }
+
+  refreshSettings(): void {
+    if (this.modal === 'settings') this.renderModal();
+  }
+
+  promptGlyph(key: string | null): string | null {
+    if (!key) return null;
+    if (this.game.controls.lastDevice !== 'pad') return key;
+    if (key === 'F' || key === 'E') return 'A';
+    if (key === 'Space') return 'B';
+    return key;
+  }
+
+  pumpController(): void {
+    const menu = this.game.controls.menuFrame();
+    if (!this.modal && this.game.scene === 'title' && (menu.confirmPressed || menu.pausePressed)) {
+      this.game.continueOrBegin();
+      return;
+    }
+    if (!this.modal && this.game.scene === 'ending' && (menu.confirmPressed || menu.pausePressed)) {
+      this.game.endEnding();
+      return;
+    }
+    if (!this.modal) return;
+    if (menu.pausePressed && this.modal === 'pause') {
+      this.closeModal();
+      return;
+    }
+    if (menu.cancelPressed && this.modalClosable) {
+      this.handleModalKey('Escape');
+      return;
+    }
+    const buttons = [...this.modalRoot.querySelectorAll('button')].filter((b) => !b.classList.contains('modal-x') && !b.disabled);
+    if (!buttons.length) return;
+    if (menu.menuY || menu.menuX) {
+      const dir = (menu.menuY || menu.menuX) > 0 ? 1 : -1;
+      this.focusIdx = (this.focusIdx + dir + buttons.length) % buttons.length;
+      this.paintPadFocus(buttons);
+    }
+    if (menu.confirmPressed) buttons[Math.min(this.focusIdx, buttons.length - 1)]?.click();
+  }
+
+  private paintPadFocus(buttons: HTMLButtonElement[]): void {
+    buttons.forEach((b, i) => b.classList.toggle('pad-focus', i === this.focusIdx));
+    buttons[this.focusIdx]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private updateParty(): void {
+    const el = document.getElementById('party-row');
+    if (!el) return;
+    const slots = this.game.controls.joined();
+    if (slots.length < 2) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const hearts = slots.map((s) => {
+      const body = this.partyBody(s.slot);
+      const hp = body ? Math.max(0, body.hp) : 0;
+      const max = body ? body.maxHp : 1;
+      const pct = Math.round((hp / Math.max(1, max)) * 100);
+      const down = body && 'down' in body && body.down ? ' down' : '';
+      return `<div class="party-pip${down}" style="--c:${s.color}" title="${escapeHtml(s.name)}">
+        <span>${escapeHtml(s.name)}</span>
+        <i><b style="width:${pct}%"></b></i>
+      </div>`;
+    });
+    const hint = this.game.controls.pads.length ? '' : `<div class="party-hint">Plug in controllers · Menu joins</div>`;
+    el.classList.remove('hidden');
+    el.innerHTML = hearts.join('') + hint;
+  }
+
+  private partyBody(slot: number): { hp: number; maxHp: number; down?: boolean } | null {
+    if (this.game.scene === 'dungeon' && this.game.dungeon) {
+      return slot === 0 ? this.game.dungeon.player : this.game.dungeon.coop.find((c) => c.slot === slot) ?? null;
+    }
+    if (this.game.town) {
+      return slot === 0 ? this.game.town.player : this.game.town.coop.find((c) => c.slot === slot) ?? null;
+    }
+    return null;
+  }
+
   hidePromptNow(): void {
     this.lastPrompt = '∅';
     this.promptEl.className = 'hidden';
@@ -322,8 +422,9 @@ export class UI {
       return;
     }
     this.promptEl.className = `prompt-card tone-${prompt.tone ?? 'normal'}`;
+    const glyph = this.promptGlyph(prompt.key);
     this.promptEl.innerHTML = `
-      ${prompt.key ? `<kbd class="prompt-key">${escapeHtml(prompt.key)}</kbd>` : `<span class="prompt-dot">${icon('sparkle', 20)}</span>`}
+      ${glyph ? `<kbd class="prompt-key">${escapeHtml(glyph)}</kbd>` : `<span class="prompt-dot">${icon('sparkle', 20)}</span>`}
       <div class="prompt-copy">
         <div class="prompt-text">${escapeHtml(prompt.text)}</div>
         ${prompt.sub ? `<div class="prompt-sub">${escapeHtml(prompt.sub)}</div>` : ''}
@@ -475,6 +576,7 @@ export class UI {
       weaponId = h.weaponId;
       powerId = h.powerId;
       objective = game.town.getObjective();
+      this.updateParty();
     } else if (this.hubMode === 'dungeon' && game.dungeon) {
       const h = game.dungeon.getHud();
       hp = h.hp;
@@ -485,6 +587,7 @@ export class UI {
       weaponId = h.weaponId;
       powerId = h.powerId;
       objective = game.dungeon.objective;
+      this.updateParty();
       // Boss bar
       if (h.hasBoss) {
         this.bossHud.classList.remove('hidden');
@@ -828,6 +931,86 @@ export class UI {
         this.closeModal(true);
         this.game.retreatToTown();
         break;
+      case 'open-settings':
+        this.settingsReturn = this.modal;
+        this.game.audio.sfx('click');
+        this.openModal('settings');
+        break;
+      case 'settings-back':
+        if (this.settingsReturn === 'pause') this.openModal('pause', null, { silent: true });
+        else this.closeModal();
+        break;
+      case 'settings-tab':
+        this.settingsTab = (el.dataset.tab as 'display' | 'audio' | 'controls' | 'players') || 'display';
+        this.game.audio.sfx('click', { volume: 0.35 });
+        this.renderModal();
+        break;
+      case 'set-graphics':
+        this.game.updatePrefs({ graphics: el.dataset.value as 'performance' | 'balanced' | 'beautiful' });
+        this.renderModal();
+        break;
+      case 'set-res':
+        this.game.updatePrefs({ resolution: el.dataset.value as 'auto' | '1280x720' | '1600x900' | '1920x1080' | '2560x1440' });
+        this.renderModal();
+        break;
+      case 'set-fps':
+        this.game.updatePrefs({ fpsCap: Number(el.dataset.value) as 0 | 30 | 60 | 120 });
+        this.renderModal();
+        break;
+      case 'toggle-shake':
+        this.game.updatePrefs({ screenShake: !this.game.prefs.screenShake });
+        this.renderModal();
+        break;
+      case 'toggle-showfps':
+        this.game.updatePrefs({ showFps: !this.game.prefs.showFps });
+        this.renderModal();
+        break;
+      case 'toggle-fullscreen':
+        this.game.updatePrefs({ fullscreen: !this.game.prefs.fullscreen });
+        this.renderModal();
+        break;
+      case 'toggle-rumble':
+        this.game.updatePrefs({ rumble: !this.game.prefs.rumble });
+        this.renderModal();
+        break;
+      case 'toggle-buddy':
+        this.game.controls.setKeyboardBuddy(!this.game.prefs.keyboardBuddy);
+        this.game.updatePrefs({ keyboardBuddy: this.game.prefs.keyboardBuddy });
+        this.renderModal();
+        break;
+      case 'settings-sound':
+        this.game.toggleSound();
+        this.renderModal();
+        break;
+      case 'bind-key':
+        this.game.controls.beginCapture('key', (el.dataset.id ?? 'attack') as ActionId, 'lumi');
+        this.renderModal();
+        break;
+      case 'bind-buddy':
+        this.game.controls.beginCapture('key', (el.dataset.id ?? 'attack') as ActionId, 'buddy');
+        this.renderModal();
+        break;
+      case 'bind-pad':
+        this.game.controls.beginCapture('pad', (el.dataset.id ?? 'attack') as ActionId);
+        this.renderModal();
+        break;
+      case 'reset-binds':
+        this.game.controls.resetBindings();
+        this.game.updatePrefs({});
+        this.renderModal();
+        break;
+      case 'pad-lumi':
+        this.game.controls.assignPadToLumi(Number(el.dataset.index));
+        this.renderModal();
+        break;
+      case 'pad-split':
+        this.game.controls.splitPad(Number(el.dataset.index));
+        this.renderModal();
+        break;
+      case 'leave-slot':
+        this.game.controls.leave(Number(el.dataset.slot));
+        this.renderModal();
+        break;
       case 'pause-resume':
         this.closeModal();
         break;
@@ -918,6 +1101,10 @@ export class UI {
         body = this.pauseModalHTML();
         sizeClass = 'modal-pause';
         break;
+      case 'settings':
+        body = this.settingsModalHTML();
+        sizeClass = 'modal-xwide';
+        break;
       case 'confirm':
         body = this.confirmModalHTML();
         sizeClass = 'modal-confirm';
@@ -953,6 +1140,17 @@ export class UI {
     }
     if (this.modal === 'pause') {
       this.updateSoundIcon();
+    }
+    if (this.modal === 'settings') {
+      this.focusIdx = 0;
+      for (const input of this.modalRoot.querySelectorAll<HTMLInputElement>('input[data-mix]')) {
+        input.addEventListener('input', () => {
+          const which = input.dataset.mix;
+          const v = Number(input.value) / 100;
+          if (which === 'music') this.game.updatePrefs({ musicVolume: v });
+          else this.game.updatePrefs({ sfxVolume: v });
+        });
+      }
     }
   }
 
@@ -1493,6 +1691,7 @@ export class UI {
               <li><b>Third hits matter.</b> Every weapon's third combo strike is special — a wave, a root, a shockwave, a lance or a sunburst.</li>
               <li><b>Revisit for echoes.</b> Cleared depths can be replayed through the Tide Lift for more Glowpearls and materials.</li>
               <li><b>Nobody gets left behind.</b> Hatch every rescued egg before riding the Lift to the Surface.</li>
+              <li><b>Couch co-op, up to 4.</b> A controller plays as Lumi. Press Menu on another pad to join as Nami, Cori, or Sol. Hold View to sit out. Arrow keys can be a second player from Settings.</li>
             </ul>
           </div>
         </div>
@@ -1514,6 +1713,7 @@ export class UI {
       <div class="pause-actions">
         <button class="btn btn-primary btn-big" data-action="pause-resume">${icon('play', 20)} Back to the Haven</button>
         <div class="pause-grid">
+          <button class="btn btn-ghost" data-action="open-settings">${icon('gear', 20)} Settings</button>
           <button class="btn btn-ghost" data-action="pause-help">${icon('help', 20)} How to Play</button>
           <button class="btn btn-ghost" data-action="pause-sound">${icon('soundOn', 20)} Sound: On</button>
           <button class="btn btn-ghost" data-action="pause-title">${icon('map', 20)} Save & Title Screen</button>
@@ -1521,6 +1721,117 @@ export class UI {
         </div>
       </div>
       <div class="modal-note">${icon('info', 18)} <span>Your progress saves automatically. Closing the game or returning to the title never costs you anything.</span></div>`;
+  }
+
+  private settingsModalHTML(): string {
+    const p = this.game.prefs;
+    const tab = this.settingsTab;
+    const tabs = (['display', 'audio', 'controls', 'players'] as const)
+      .map((id) => `<button class="stab ${tab === id ? 'on' : ''}" data-action="settings-tab" data-tab="${id}">${id === 'display' ? 'Display' : id === 'audio' ? 'Audio' : id === 'controls' ? 'Controls' : 'Players'}</button>`)
+      .join('');
+    const chip = (action: string, value: string, label: string, on: boolean) =>
+      `<button class="set-chip ${on ? 'on' : ''}" data-action="${action}" data-value="${value}">${label}</button>`;
+    let body = '';
+    if (tab === 'display') {
+      body = `
+        <div class="set-block">
+          <h3>Graphics</h3>
+          <div class="set-chips">
+            ${chip('set-graphics', 'performance', 'Performance', p.graphics === 'performance')}
+            ${chip('set-graphics', 'balanced', 'Balanced', p.graphics === 'balanced')}
+            ${chip('set-graphics', 'beautiful', 'Beautiful', p.graphics === 'beautiful')}
+          </div>
+          <p class="set-note">Performance thins particles and lowers the canvas scale. Beautiful keeps the lamps crisp.</p>
+        </div>
+        <div class="set-block">
+          <h3>Resolution</h3>
+          <div class="set-chips">
+            ${chip('set-res', 'auto', 'Fit window', p.resolution === 'auto')}
+            ${chip('set-res', '1280x720', '1280×720', p.resolution === '1280x720')}
+            ${chip('set-res', '1600x900', '1600×900', p.resolution === '1600x900')}
+            ${chip('set-res', '1920x1080', '1920×1080', p.resolution === '1920x1080')}
+            ${chip('set-res', '2560x1440', '2560×1440', p.resolution === '2560x1440')}
+          </div>
+        </div>
+        <div class="set-block">
+          <h3>Frame rate</h3>
+          <div class="set-chips">
+            ${chip('set-fps', '30', '30', p.fpsCap === 30)}
+            ${chip('set-fps', '60', '60', p.fpsCap === 60)}
+            ${chip('set-fps', '120', '120', p.fpsCap === 120)}
+            ${chip('set-fps', '0', 'Uncapped', p.fpsCap === 0)}
+          </div>
+        </div>
+        <div class="set-row">
+          <button class="btn btn-ghost" data-action="toggle-shake">Screen shake: ${p.screenShake ? 'On' : 'Off'}</button>
+          <button class="btn btn-ghost" data-action="toggle-showfps">FPS counter: ${p.showFps ? 'On' : 'Off'}</button>
+          <button class="btn btn-ghost" data-action="toggle-fullscreen">Fullscreen: ${p.fullscreen ? 'On' : 'Off'}</button>
+        </div>`;
+    } else if (tab === 'audio') {
+      body = `
+        <div class="set-block">
+          <button class="btn btn-ghost" data-action="settings-sound">${icon(this.game.state.settings.sound ? 'soundOn' : 'soundOff', 18)} Sound: ${this.game.state.settings.sound ? 'On' : 'Off'}</button>
+          <label class="set-slider">Music <input type="range" min="0" max="100" value="${Math.round(p.musicVolume * 100)}" data-mix="music" /></label>
+          <label class="set-slider">Effects <input type="range" min="0" max="100" value="${Math.round(p.sfxVolume * 100)}" data-mix="sfx" /></label>
+          <p class="set-note">Everything you hear is synthesized. No downloads, no samples.</p>
+        </div>`;
+    } else if (tab === 'controls') {
+      const cap = this.game.controls.capture;
+      const row = (id: ActionId) => {
+        const listening = cap?.device === 'key' && cap.who === 'lumi' && cap.action === id;
+        const padListen = cap?.device === 'pad' && cap.action === id;
+        return `<div class="bind-row">
+          <span>${ACTION_LABEL[id]}</span>
+          <button data-action="bind-key" data-id="${id}">${listening ? 'Press a key…' : labelKeys(p.keys[id])}</button>
+          <button data-action="bind-pad" data-id="${id}">${padListen ? 'Press a button…' : labelPad(p.pad[id])}</button>
+        </div>`;
+      };
+      body = `
+        <p class="set-note">Keyboard on the left, controller on the right. Xbox labels — any standard pad works. Mouse left still attacks, mouse right still casts. Esc cancels a rebind.</p>
+        <div class="bind-head"><span>Action</span><span>Keyboard</span><span>Controller</span></div>
+        <div class="bind-list">${ACTION_ORDER.map(row).join('')}</div>
+        <div class="set-row">
+          <button class="btn btn-ghost" data-action="toggle-rumble">Controller rumble: ${p.rumble ? 'On' : 'Off'}</button>
+          <button class="btn btn-ghost" data-action="reset-binds">Reset bindings</button>
+        </div>
+        <div class="pad-legend">
+          <b>Default pad</b> — Left stick move · Right stick aim · X / RT attack · Y / RB power · B / LT dash · A interact · LB snack · Menu pause · View map
+        </div>`;
+    } else {
+      const pads = this.game.controls.pads;
+      const slots = this.game.controls.slots;
+      const padRows = pads.length
+        ? pads.map((gp) => {
+            const owner = slots.find((s) => s.joined && s.padIndex === gp.index);
+            const asLumi = this.game.controls.lumiPad === gp.index;
+            return `<div class="pad-card">
+              <div><b>Controller ${gp.index + 1}</b><span>${escapeHtml(gp.id.slice(0, 42))}</span></div>
+              <em>${asLumi ? 'Playing as Lumi' : owner ? `Playing as ${owner.name}` : 'Waiting'}</em>
+              <div class="set-row">
+                <button class="btn btn-ghost" data-action="pad-lumi" data-index="${gp.index}">Play as Lumi</button>
+                <button class="btn btn-ghost" data-action="pad-split" data-index="${gp.index}">Own tidekeeper</button>
+              </div>
+            </div>`;
+          }).join('')
+        : `<p class="set-note">No controller detected yet. Plug one in and press any button — the browser only wakes pads after a press.</p>`;
+      const members = slots
+        .filter((s) => s.joined)
+        .map((s) => `<div class="member-row" style="--c:${s.color}"><b>${s.name}</b> <span>${s.title}</span> ${s.slot > 0 ? `<button data-action="leave-slot" data-slot="${s.slot}">Sit out</button>` : '<em>Always here</em>'}</div>`)
+        .join('');
+      body = `
+        <div class="set-block">
+          <h3>On the couch</h3>
+          ${members}
+          <button class="btn btn-ghost" data-action="toggle-buddy">Arrow-key buddy: ${p.keyboardBuddy ? 'On (Nami)' : 'Off'}</button>
+          <p class="set-note">Up to four tidekeepers share one haven, one loot pile, and the same weapons. Each keeps their own heart. If one falls, they catch a current and return. Only a full wipe sends everyone home — and nothing is lost.</p>
+          <p class="set-note">Online play needs a relay this Pages build doesn’t have, so friends play on one screen for now.</p>
+        </div>
+        <div class="set-block"><h3>Controllers</h3>${padRows}</div>`;
+    }
+    return `${this.modalHeader('SETTINGS', 'Make it comfortable', 'Graphics, frame rate, sound, and every binding — keyboard or controller.')}
+      <div class="set-tabs">${tabs}</div>
+      <div class="set-scroll">${body}</div>
+      <div class="modal-foot"><button class="btn btn-primary" data-action="settings-back">Done</button></div>`;
   }
 
   private confirmModalHTML(): string {

@@ -805,6 +805,33 @@ test.describe('TIDELIGHT', () => {
     await expect(page.locator('#quest-title')).toContainText('Build something');
   });
 
+  test('settings, bindings prefs, and a second tidekeeper can join the couch', async ({ page }) => {
+    await bootFresh(page);
+    await page.locator('#btn-settings').click();
+    await expect(page.locator('.modal-settings')).toBeVisible();
+    await page.locator('[data-action="set-fps"][data-value="60"]').click();
+    await page.locator('[data-action="settings-tab"][data-tab="players"]').click();
+    await expect(page.locator('.set-scroll')).toContainText('one screen');
+    await page.locator('[data-action="toggle-buddy"]').click();
+    await page.locator('[data-action="settings-back"]').click();
+    await expect(page.locator('.modal')).toHaveCount(0);
+    const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem('tidelight_prefs_v1') || '{}'));
+    expect(prefs.fpsCap).toBe(60);
+    expect(prefs.keyboardBuddy).toBe(true);
+
+    await page.locator('#btn-continue').click();
+    await waitTown(page);
+    await page.evaluate(() => (window as any).__tidelight.controls.debugJoin(2));
+    await page.waitForFunction(() => {
+      const coop = (window as any).__tidelight.town?.coop ?? [];
+      return coop.length >= 2;
+    });
+    const names = await page.evaluate(() => (window as any).__tidelight.town.coop.map((c: any) => c.name));
+    expect(names).toEqual(expect.arrayContaining(['Nami', 'Cori']));
+    await expect(page.locator('#party-row')).toBeVisible();
+    await expect(page.locator('#party-row')).toContainText('Nami');
+  });
+
   test('stage scales cleanly to a smaller window and keeps pointer mapping accurate', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await bootFresh(page);

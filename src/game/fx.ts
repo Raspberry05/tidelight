@@ -1,3 +1,4 @@
+import { renderTune } from './settings';
 import { TAU, clamp, rand, rgba } from './util';
 
 export type ParticleKind = 'dot' | 'spark' | 'bubble' | 'ring' | 'star' | 'leaf' | 'drop' | 'slash' | 'glow' | 'square';
@@ -67,7 +68,7 @@ export class FxSystem {
   }
 
   burst(x: number, y: number, opts: BurstOpts = {}): void {
-    const count = opts.count ?? 10;
+    const count = Math.max(1, Math.round((opts.count ?? 10) * renderTune.density));
     const colors = opts.colors ?? [opts.color ?? '#9ff4ff'];
     const [s0, s1] = opts.speed ?? [40, 180];
     const [z0, z1] = opts.size ?? [2, 5];

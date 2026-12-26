@@ -22,12 +22,13 @@
                 <button id="btn-continue" class="btn btn-primary btn-big"><span id="btn-continue-label">Begin Journey</span></button>
                 <button id="btn-new" class="btn btn-ghost hidden">New Journey</button>
                 <button id="btn-how" class="btn btn-ghost">How to Play</button>
+                <button id="btn-settings" class="btn btn-ghost">Settings</button>
               </div>
               <div class="title-save-meta" id="title-save-meta"></div>
             </div>
             <div class="title-footer">
-              <span>Move <kbd>WASD</kbd> · Aim <kbd>Mouse</kbd> · Interact <kbd>F</kbd></span>
-              <span>v0.1 — A hand-crafted prototype</span>
+              <span>WASD / left stick · Aim mouse or right stick · <kbd>A</kbd> or <kbd>F</kbd> interact · Menu joins a friend</span>
+              <span>Couch co-op for 4 · v0.2</span>
             </div>
           </div>
 
@@ -71,6 +72,7 @@
                 <span class="ic" data-icon="berry"></span><span id="snack-count">0</span><kbd>Q</kbd>
               </div>
             </div>
+            <div id="party-row" class="hidden"></div>
 
             <div id="ability-bar">
               <div class="ability" id="ab-weapon">
@@ -107,6 +109,7 @@
             </div>
           </div>
 
+          <div id="fps-readout" class="hidden">60 FPS</div>
           <div id="banner"></div>
           <div id="toasts"></div>
           <div id="interact-prompt" class="hidden"></div>
