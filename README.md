@@ -100,7 +100,7 @@ A focused run to the ending takes roughly **20–35 minutes**; free play continu
   - **Gloam Bloom** *(Depth III recipe)* — a hungry starlit flower at your cursor that drags enemies in, then bursts.
   - **Solar Flare** *(Depth IV recipe)* — a radiant nova that damages, knocks back, erases nearby projectiles and heals 8 HP.
 - **3 blessing tracks** at the Tide Altar (three tiers each): **Pearl of Vitality** (+20 max HP), **Pearl of Wrath** (+12% damage) and **Pearl of Spirit** (−10% power cooldown).
-- **Tideberry snacks:** press `Q` to eat a Sunberry for +30 HP (6-second cooldown, shared with healing pickups).
+- **Sunberry snacks:** press `Q` to eat a Sunberry for +30 HP (6-second cooldown, shared with healing pickups).
 - **Game-feel checklist:** hitstop, directional screen shake, knockback, damage numbers, hit flashes, invulnerability blink, dash i-frames, pooled telegraphs, a low-health pulse, and a fully procedural WebAudio soundtrack with dedicated boss music and depth moods.
 
 ### Sea beasts & guardians
@@ -183,7 +183,7 @@ Each depth has its own palette, floor motif, ambient particles, music mood and b
 ### Good to know
 
 - **Water is worth it:** watered plots grow 55% faster and yield +1 at harvest. Farmers automatically water before harvesting.
-- **Hydration scheduling:** Farmers prioritize ripe crops first, then unwatered crops, then empty plots. You never have to micromanage them.
+- **Farmer priorities:** Farmers harvest ripe crops first, then water thirsty ones, then plant empty plots. You never have to micromanage them.
 - **Fountains fund craftsmanship:** each Pearl Fountain makes 1 Glowpearl every 24 seconds while you're in town.
 - **Projectile hygiene:** Coral Crusher swings and Solar Flare both erase enemy bullets. The knight in you will approve.
 - **Elite beasts** wear gold crowns in later depths and are worth an extra Glowpearl.
